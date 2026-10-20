@@ -23,3 +23,11 @@ def test_only_failed_or_escalated_order_can_retry() -> None:
     ensure_transition(WorkOrderStatus.ESCALATED, WorkOrderStatus.QUEUED)
     with pytest.raises(InvalidStateTransition):
         ensure_transition(WorkOrderStatus.CANCELED, WorkOrderStatus.QUEUED)
+
+
+def test_processing_requeue_requires_explicit_context_recovery() -> None:
+    with pytest.raises(InvalidStateTransition):
+        ensure_transition(WorkOrderStatus.PROCESSING, WorkOrderStatus.QUEUED)
+    ensure_transition(WorkOrderStatus.PROCESSING, WorkOrderStatus.QUEUED, context_recovery=True)
+    with pytest.raises(InvalidStateTransition):
+        ensure_transition(WorkOrderStatus.EXECUTING, WorkOrderStatus.QUEUED, context_recovery=True)

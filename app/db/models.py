@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Index, Integer, JSON, String, UniqueConstraint, Uuid, func
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, Enum, ForeignKey, Index, Integer, JSON, String, UniqueConstraint, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -35,6 +35,13 @@ class WorkOrder(Base):
     )
     priority: Mapped[int] = mapped_column(Integer, nullable=False, default=100, server_default="100")
     attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    auto_retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    queue_name: Mapped[str] = mapped_column(String(64), nullable=False, default="context", server_default="context")
+    lease_generation: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    lease_handler: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    lease_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    processing_deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error_code: Mapped[str | None] = mapped_column(String(128), nullable=True)
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     lease_owner: Mapped[str | None] = mapped_column(String(128), nullable=True)
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
@@ -47,6 +54,12 @@ class WorkOrder(Base):
     root_cause_events: Mapped[list["RootCauseEvent"]] = relationship(back_populates="work_order")
     audit_events: Mapped[list["AuditEvent"]] = relationship(
         back_populates="work_order", order_by="AuditEvent.created_at"
+    )
+
+    __table_args__ = (
+        CheckConstraint("auto_retry_count >= 0", name="ck_work_orders_auto_retry_nonnegative"),
+        CheckConstraint("lease_generation >= 0", name="ck_work_orders_generation_nonnegative"),
+        Index("ix_work_orders_queue_due", "queue_name", "status", "next_run_at"),
     )
 
 

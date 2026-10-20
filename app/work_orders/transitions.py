@@ -77,6 +77,11 @@ class InvalidStateTransition(ValueError):
     pass
 
 
-def ensure_transition(source: WorkOrderStatus, target: WorkOrderStatus) -> None:
+def ensure_transition(
+    source: WorkOrderStatus, target: WorkOrderStatus, *, context_recovery: bool = False
+) -> None:
+    # Recovery is an explicit queue operation, never a general/manual transition.
+    if context_recovery and source is WorkOrderStatus.PROCESSING and target is WorkOrderStatus.QUEUED:
+        return
     if target not in ALLOWED_TRANSITIONS[source]:
         raise InvalidStateTransition(f"Cannot transition work order from {source} to {target}.")

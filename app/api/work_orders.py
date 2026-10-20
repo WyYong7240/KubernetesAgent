@@ -28,9 +28,13 @@ def work_order_response(work_order: WorkOrder) -> WorkOrderResponse:
         automation_mode=work_order.automation_mode,
         priority=work_order.priority,
         attempt_count=work_order.attempt_count,
+        auto_retry_count=work_order.auto_retry_count,
         next_run_at=work_order.next_run_at,
         lease_owner=work_order.lease_owner,
         lease_expires_at=work_order.lease_expires_at,
+        lease_generation=work_order.lease_generation,
+        processing_deadline_at=work_order.processing_deadline_at,
+        last_error_code=work_order.last_error_code,
         created_at=work_order.created_at,
         updated_at=work_order.updated_at,
     )

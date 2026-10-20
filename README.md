@@ -90,7 +90,7 @@ cp .env.example .env
 python -m alembic upgrade head
 
 # 4. 启动工单 API
-python -m uvicorn main:app --reload --host 127.0.0.1 --port 38889
+python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 38889
 ```
 
 开发环境的 `POST /api/v1/root-cause-events` 接收版本化 DAGGER 事件；`manual_only` 工单先进入 `WAITING_MANUAL`，然后由 `POST /api/v1/work-orders/{id}/trigger` 进入队列。可通过 `GET /api/v1/work-orders` 与 `GET /api/v1/work-orders/{id}` 查询。生产环境必须设置 `DAGGER_WEBHOOK_SECRET`，并通过 `X-Dagger-Signature: sha256=<hex>` 对请求体进行 HMAC-SHA256 验签。
@@ -112,7 +112,7 @@ Invoke-RestMethod -Method Post -Uri "$baseUrl/api/v1/root-cause-events" `
 Invoke-RestMethod -Uri "$baseUrl/api/v1/work-orders/$($receipt.work_order_id)"
 ```
 
-`/healthz` 仅检查 API 进程，真实数据库连通性应通过工单查询或事件写入验证。首期人工触发后状态停留在 `QUEUED`，后续 PR 才会接入 Worker。为了重复测试新建路径，可以修改样例中的 `external_event_id`。
+`/healthz` 仅检查 API 进程，真实数据库连通性应通过工单查询或事件写入验证。PR2 已提供独立上下文 Worker 框架，但默认未配置真实业务处理器，因此人工触发的真实工单仍保留在 `QUEUED`。PR4 接真实只读采集，PR5 通过 HTTP 交给独立 KubernetesAgent 服务的工单 Session 分析。为了重复测试新建路径，可以修改样例中的 `external_event_id`。
 
 运行默认测试使用 `python -m pytest -q`。真实 PostgreSQL 集成测试需要显式提供测试连接；每个测试会创建并清理独立的 `pr1_test_<随机ID>` schema，通过 Alembic 建表，不修改现有工单：
 
@@ -123,4 +123,42 @@ python -m pytest -q
 
 集成测试覆盖迁移重复执行、ORM/迁移一致性、事件创建与并发幂等、脱敏、人工操作及新应用实例读取已有工单。
 
+### PR2：上下文 Worker 与故障恢复
+
+Worker 是独立进程，不在 FastAPI 请求中启动，也不在进程内加载诊断/规划 Agent。PR2 默认入口明确报告未配置业务处理器并退出，不领取或回收真实业务工单：
+
+```powershell
+python -m app.worker
+
+# 在开发数据库执行新增的非破坏性升级；不会自动执行 downgrade。
+python -m alembic upgrade head
+
+# 生成全新的 demo:<随机ID> 队列，只处理其中的模拟工单。
+python -m app.worker --demo --demo-scenario success
+python -m app.worker --demo --demo-scenario transient --demo-count 2
+python -m app.worker --demo --demo-scenario permanent
+```
+
+演示要求 `APP_ENV=development/dev/test`，使用 `.env` 的 `DATABASE_URL`，运行前需升级到 `20261020_0002`。演示只新增带 `worker-demo` 来源、独立队列名和“不是真实分析”说明的模拟工单，不修改既有工单；结果保留在数据库，可用已有详情接口查看审计。正常返回以 `ESCALATED` 和 `worker.demo_completed` 审计明确标注未做业务分析、需要人工处理；临时错误退避重试，永久错误进入 `FAILED`。不会创建虚假的 `FaultContext`，也不会将任务标为 `RESOLVED`。
+
+超时故障注入可在当前 PowerShell 会话临时缩短每次处理时长（完成后移除临时覆盖）：
+
+```powershell
+$env:WORKER_MAX_PROCESSING_SECONDS = '1'
+$env:WORKER_MAX_AUTO_RETRIES = '1'
+python -m app.worker --demo --demo-scenario timeout
+Remove-Item Env:WORKER_MAX_PROCESSING_SECONDS
+Remove-Item Env:WORKER_MAX_AUTO_RETRIES
+```
+
+`WORKER_*` 配置见 `.env.example`；进程环境变量优先。每次领取使用数据库时间写入租约与不可延长的处理截止时间，心跳不能突破该截止时间。优先级数值较小的工单先领取，再按到期时间、创建时间和 ID 稳定排序。暂时错误、租约到期和优雅退出超时均消耗有限的自动重试预算；`Ctrl+C` 停止领取并等待 `WORKER_SHUTDOWN_SECONDS`，超时后取消可协作的异步处理器，若租约仍有效则按预算重新排队，已过期则由回收任务处理；进程被强制杀掉由兼容处理器在租约到期后回收。
+
+`attempt_count` 继续仅表示人工重试次数；`auto_retry_count` 表示本轮已安排的自动重试，人工重试归零；`lease_generation` 每次领取递增且永不因重试归零。查询响应新增上述自动计数、租约代次、`processing_deadline_at` 和 `last_error_code`，已有路径、请求和核心字段保留。续租/结果必须匹配代次、状态和有效租约，取消后旧处理器不能提交。Worker 仅接收只读、可重入处理器；处理器必须使用可取消的异步调用，结果持久化钩子只执行短数据库操作，PR4 在该钩子内原子写入真实上下文与 Outbox。
+
+PR2 的 `app/agent_gateway/contracts.py` 仅定义独立 Agent 服务的提交/查询/取消与输入绑定契约，测试替身不代表真实服务。Outbox 在 PR4 实现，独立 Session、HTTP 调用及结果导入在 PR5 实现。分析期间不持有采集租约。
+
+真实 PostgreSQL 测试在独立 `pr2_test_<随机ID>` schema 中覆盖行锁竞争、续租、超时、取消竞争、迟到结果、真实子进程强杀接管、空库与 PR1 数据升级，并回归原 PR1 API；不使用 SQLite 验证这些属性。测试结束清理独立 schema，不修改现有工单。迁移降级会丢失新增调度字段；存在 Worker 审计时主动拒绝降级，禁止为兼容旧枚举删除或重写审计。
+
 详细状态机、取消语义及 PR 1 边界请参阅 [自愈 Agent 设计](docs/self-healing-agent-design.md)。
+
+后续 PR 的工作内容、依赖和验收结果见 [PR 实现计划](docs/self-healing-agent-implementation-plan.md)。

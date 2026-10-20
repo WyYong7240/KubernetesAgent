@@ -107,9 +107,13 @@ class WorkOrderResponse(BaseModel):
     automation_mode: AutomationMode
     priority: int
     attempt_count: int
+    auto_retry_count: int = Field(description="Automatic context retries in the current manual attempt")
     next_run_at: datetime | None
     lease_owner: str | None
     lease_expires_at: datetime | None
+    lease_generation: int
+    processing_deadline_at: datetime | None
+    last_error_code: str | None
     created_at: datetime
     updated_at: datetime
 

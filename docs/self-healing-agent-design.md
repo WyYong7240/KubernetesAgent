@@ -1,23 +1,28 @@
 # Kubernetes 自检自愈运维助手：详细设计与实施计划
 
-> 状态：已确认的设计基线
+> 状态：已确认的设计基线；2026-10-20 修订为独立 Agent 服务与工单 Session 架构。PR1 与 PR2 已实现，真实采集和独立 Agent 服务在 PR4/PR5 实现
 >
 > 范围：在当前 KubernetesAgent 项目中迭代实现；不包含 DSH 插件
 >
 > 核心原则：LLM 可以诊断和提出命令计划，但不能绕过策略、审批、权限与审计直接修改集群。
 
+逐 PR 的工作范围、依赖与验收结果见 [PR 实现计划](self-healing-agent-implementation-plan.md)。本文保留架构与能力阶段定义，实现计划记录实际交付拆分和验证状态。
+
 ## 1. 目标与边界
 
-系统接收 DAGGER 输出的根因定位事件、外部告警或人工创建的故障事件，形成可见工单。系统自动或人工触发后，采集 Kubernetes、指标、日志和调用链上下文；由 LLM 诊断并生成候选命令计划；在本地完成命令策略校验与审批；再通过远程 Kubernetes MCP Server 或受控主机执行器完成验证、执行、回滚和效果确认。
+系统接收 DAGGER 输出的根因定位事件、外部告警或人工创建的故障事件，形成可见工单。系统自动或人工触发后，由上下文 Worker 预填充 Kubernetes、指标、日志和调用链上下文，再通过服务接口提交给独立部署的 KubernetesAgent 服务。Agent 服务为每张工单维护独立 Session，异步完成诊断与修复命令草案生成；工单控制面接收结果，在本地完成命令策略校验与审批，再通过远程 Kubernetes MCP Server 或受控主机执行器完成验证、执行、回滚和效果确认。
+
+KubernetesAgent 服务同时提供随时可访问的 Chat 入口和后台工单入口，共用诊断、规划与知识检索能力。Worker 不在进程内运行诊断或规划 Agent，也不在模型分析期间持有上下文租约。独立部署指服务进程与生命周期独立，不要求每张工单部署一个 Agent 实例。
 
 ### 1.1 本地控制面与远程能力的边界
 
 以下能力必须部署在运行 KubernetesAgent 的本地环境中：
 
 - RootCauseEvent 工单队列、自动化等级与重试机制。
-- DAGGER 事件接收、上下文编排、LangGraph 工作流与 Agent。
+- DAGGER 事件接收、上下文 Worker、工单业务编排与 Agent 服务适配器。
+- 独立运行的 KubernetesAgent 服务：Chat、工单 Session、后台分析运行器、LangGraph 与诊断/规划 Agent。
 - LLM 提示词、命令解析、策略校验、人工审批、审计和验证判定。
-- PostgreSQL 数据库、Vue 工单工作台和 FastAPI API。
+- PostgreSQL 数据库、Vue Chat/工单工作台和各自的 FastAPI 服务入口。
 - 对远程 MCP、Prometheus、日志/Trace、Host Executor 的适配器。
 
 集群或受管服务器仅提供以下受控基础设施：
@@ -33,29 +38,38 @@
 ## 2. 总体架构
 
 ```text
-┌──────────────────── 本地 KubernetesAgent 控制面 ────────────────────┐
-│ Vue 工作台 / FastAPI / PostgreSQL                                   │
-│ RootCauseEvent Work Queue / Worker / LangGraph 状态机                │
-│ ReAct 诊断 Agent / 结构化规划 Agent / 命令策略控制器                  │
-│ 本地沙箱 / 审批 / 审计 / 验证 / 回滚决策                              │
-│                                                                       │
-│ ClusterExecutionAdapter                                               │
-│   ├─ RemoteMcpAdapter                                                  │
-│   ├─ PrometheusAdapter                                                 │
-│   └─ HostExecutorAdapter                                               │
-└───────────────────────────────────────────────────────────────────────┘
-                   │ HTTPS + mTLS/OIDC              │ mTLS 或 SSH 证书
-                   ▼                                ▼
-┌──────────────────────── 集群/服务器侧 ───────────────────────────────┐
-│ k8s-mcp-read（只读身份）                                             │
-│ k8s-mcp-execute（受限写入身份；私有入口）                             │
-│ Prometheus / 日志 / Trace                                             │
-│ 可选 Sandbox Runner / Host Executor                                   │
-│ ServiceAccount / RBAC / Admission Policy / NetworkPolicy / Audit Log  │
-└───────────────────────────────────────────────────────────────────────┘
+Vue UI：Chat 页面 + 工单列表/详情/关联 Session
+   │ Chat/Session API                 │ 工单 API
+   ▼                                  ▼
+┌─ 独立 KubernetesAgent 服务 ─┐  ┌─ 工单控制面 ────────────────────────┐
+│ Chat Session / 工单 Session │  │ FastAPI / DAGGER 事件入口           │
+│ 持久化分析任务与后台运行器  │◄─│ 上下文 Worker → FaultContext        │
+│ LangGraph / Checkpointer    │  │ 持久化提交意图 → Dispatcher          │
+│ 诊断 Agent / 规划 Agent     │──►│ Reconciler 查询结果 → 业务状态/审计  │
+│ 只读工具 / RAG / 远程 LLM   │  │ 策略 / 沙箱 / 审批 / 执行 / 验证     │
+└────────────────────────────┘  └─────────────────────────────────────┘
+   │ Agent 数据/Checkpoint          │ 工单/上下文/计划/审计/Outbox
+   └──────────── PostgreSQL（可同实例，数据写入职责隔离）───────────────┘
+   │ 只读 MCP/指标/知识查询          │ 观测读取、受控校验与执行
+   ▼                                ▼
+集群/服务器：k8s-mcp-read / k8s-mcp-execute / Prometheus / Host Executor
+             RBAC / Admission / NetworkPolicy / API Audit
 ```
 
 远程 MCP 是 Kubernetes 资源访问网关，而不是工作流控制面。诊断 Agent 只连接只读 MCP；写入 MCP 不向 ReAct Agent 注册，只有审批后的本地执行路由器可调用。
+
+### 2.1 部署与数据职责
+
+| 运行单元 | 职责 | 持久化职责 |
+| --- | --- | --- |
+| 工单 API / 业务服务 | 事件入口、人工操作、状态机、策略与后续审批执行 | 工单、上下文、计划、审计与提交意图的唯一业务写入口 |
+| 上下文 Worker | 领取到期工单、预填充只读证据、提交上下文与交接意图 | 经工单业务服务写入，不运行诊断/规划 Agent |
+| Dispatcher / Reconciler | 提交分析请求、查询运行状态、校验并导入结果、补发取消 | 短期领取交接/对账任务；不等待一次模型推理完成 |
+| KubernetesAgent 服务 | 常驻 Chat API、Session 管理、持久化分析队列及后台诊断/规划 | Agent Session、消息、AnalysisRun、输出与 Checkpoint |
+
+Dispatcher 和 Reconciler 首期可作为控制面后台进程中的两个职责实现，不强制各自单独部署；它们通过 HTTP 调用独立 Agent 服务。Agent 服务内部可有后台运行器，但其租约与上下文 Worker 租约分别管理。初期可只启动一个上下文 Worker 和一个 Agent 服务实例；多实例能力用于并发处理不同工单和故障接管。
+
+各单元可部署于同一控制面主机，也可部署于不同的可信控制面主机并经 HTTPS 连接；Agent 须能独立启动、重启和提供 Chat。工单 API 不依赖模型或 MCP 初始化成功；Agent 服务不可用时，事件仍可入库，上下文与待提交请求保留。Chat 不依赖工单 Worker 存活；只读工具不可用时返回明确的能力降级。共享 PostgreSQL 实例不代表可跨模块任意写表，Agent 不直接更新工单状态或审批/执行记录。
 
 ## 3. 统一 RootCauseEvent Work Queue
 
@@ -73,7 +87,7 @@ POST /api/v1/root-cause-events
 
 首期的幂等键为 `(source, external_event_id)`：完全重复的投递返回既有事件和工单，不再新增审计事件。跨事件的关联（同一故障的后续告警）必须使用显式的 `correlation_key` 或人工操作；首期不根据 LLM 或文本相似度自动合并，避免错误合并事故。
 
-Worker 使用 `SELECT ... FOR UPDATE SKIP LOCKED` 和租约字段领取工单。审批中的工单不占用 Worker；人工同意、拒绝、取消或超时后，重新进入可处理状态。
+上下文 Worker 使用 `SELECT ... FOR UPDATE SKIP LOCKED` 和租约字段领取到期 `QUEUED` 工单。采集完成后，在同一事务中保存不可变上下文版本、转为 `CONTEXT_READY`、追加审计和分析提交意图，并释放上下文租约。Dispatcher 随后提交给独立 Agent 服务，Reconciler 定期查询并导入结果。分析、Chat 和等待审批均不占用上下文 Worker；后续审批、执行与验证由控制面对应阶段的任务驱动，不重新运行上下文采集。
 
 ### 3.1 自动化等级
 
@@ -93,6 +107,7 @@ RECEIVED
 WAITING_MANUAL --人工触发--> QUEUED
 → PROCESSING
 → CONTEXT_READY
+→ DIAGNOSING
 → DIAGNOSED
 → PLAN_READY
 → SANDBOX_PASSED
@@ -106,7 +121,7 @@ WAITING_MANUAL --人工触发--> QUEUED
 任一尚未执行的非终态工单可以取消：
 
 ```text
-RECEIVED | WAITING_MANUAL | QUEUED | PROCESSING | CONTEXT_READY |
+RECEIVED | WAITING_MANUAL | QUEUED | PROCESSING | CONTEXT_READY | DIAGNOSING |
 DIAGNOSED | PLAN_READY | SANDBOX_PASSED | DRY_RUN_PASSED |
 PENDING_APPROVAL --取消--> CANCELED
 ```
@@ -114,17 +129,27 @@ PENDING_APPROVAL --取消--> CANCELED
 `EXECUTING` 或 `VERIFYING` 收到取消请求时先进入 `CANCEL_REQUESTED`。执行器确认尚未产生写入时才转为 `CANCELED`；若已经产生变更，则进入 `ESCALATED` 并由人工决定验证或回滚，不能把已变更的集群误标为“已取消”。`RESOLVED`、`ROLLED_BACK`、`ESCALATED`、`FAILED` 与 `CANCELED` 是终态；仅人工重试可以将 `FAILED` 或 `ESCALATED` 创建为新的处理尝试并重新入队。
 每次状态迁移均产生不可变的 `audit_events` 记录。当前状态保留在 `work_orders`，完整历史从审计事件重建。
 
+`PROCESSING` 表示上下文采集中；`CONTEXT_READY` 表示上下文已落库且待交接；`DIAGNOSING` 表示 Agent 服务已持久接收分析任务，包含服务端排队与运行；`DIAGNOSED` 表示控制面已校验并落库诊断和命令草案。`DIAGNOSING` 是 PR5 待新增状态，PR1 当前代码尚未支持。
+
+仅只读、可重入的上下文任务允许经受控恢复路径 `PROCESSING → QUEUED` 自动重试或租约回收。`attempt_count` 保持 PR1 语义：初始为 0，仅人工重试递增；自动恢复单独计数且有上限，人工重试开启新一轮预算。上下文租约代次单调递增且不随人工重试归零。分析提交重试沿用同一 `run_id`，不因网络重试创建新的处理尝试；分析运行恢复由 Agent 服务自己的运行租约和 Checkpoint 管理。
+
+PR2 已落地 `auto_retry_count`、`lease_generation`、`lease_handler`、`lease_started_at`、`processing_deadline_at`、`last_error_code` 与 `queue_name`。默认业务队列为 `context`，开发处理器只允许在 `demo:<随机ID>` 队列启动，事件 API 不接受指定队列的外部字段。Worker 只回收当前队列且处理器版本匹配的采集租约，不能回收不明处理阶段。处理截止时间按单次领取固定，续租不能延长；自动失败、租约回收和优雅退出超时的重新排队均消耗有限预算。
+
+默认启动 `python -m app.worker` 会明确报告未配置业务处理器并退出，不领取或回收真实工单。隔离演示通过 `--demo` 启动，正常返回仅记录 `worker.demo_completed` 并以 `ESCALATED` 明示仍需人工处理，不创建上下文、计划或 Outbox。采集结果接口预留 DB-only 持久化钩子，PR4 用它在同一受租约保护的短事务内提交真实上下文和交接意图。现有 API 路径、请求及核心字段保持，查询响应增量提供自动计数、租约代次、截止时间与错误码。
+
 ## 4. 本地模块设计
 
 | 模块 | 职责 | 首期实现 |
 | --- | --- | --- |
 | `event_ingress` | 接收 DAGGER/告警/人工事件；鉴权、校验、幂等 | FastAPI + Pydantic |
-| `work_orders` | 工单、队列、租约、重试、取消和自动化路由 | PostgreSQL + SQLAlchemy Async |
-| `orchestration` | 驱动状态机，在审批处暂停和恢复 | LangGraph + PostgreSQL Checkpointer |
-| `context_builder` | 汇总根因、K8s 快照、指标、日志、Trace | 异步适配器 + `FaultContext` |
-| `diagnosis_agent` | 基于证据补充诊断和排查结论 | ReAct，只绑定只读工具 |
+| `work_orders` | 工单状态、上下文任务租约、重试、取消、Outbox 与自动化路由 | PostgreSQL + SQLAlchemy Async |
+| `agent_gateway` | 分析任务提交、状态查询、取消和结果导入 | HTTP 适配器 + Dispatcher / Reconciler |
+| `agent_service` | 独立 Chat/工单 API、Session 隔离、分析队列与运行租约 | 独立 FastAPI 入口 + PostgreSQL |
+| `orchestration` | Agent 服务内部诊断/规划状态图及节点恢复；不管理业务审批执行 | LangGraph + PostgreSQL Checkpointer |
+| `context_builder` | Worker 预填充根因、K8s 快照、指标、日志、Trace | 异步适配器 + `FaultContext` |
+| `diagnosis_agent` | 在 Agent 服务内基于证据补充诊断和排查结论 | ReAct，只绑定只读工具 |
 | `knowledge_service` | 查询内部 SOP 和 K8s 文档 | 现有 Chroma/RAG 重构为服务 |
-| `planner_agent` | 生成候选命令、前置条件、回滚和验证要求 | LLM 严格 Pydantic 结构化输出 |
+| `planner_agent` | 在 Agent 服务内生成候选命令、前置条件、回滚和验证要求 | LLM 严格 Pydantic 结构化输出 |
 | `command_guard` | 解析命令、白名单、风险和回滚规则 | AST + kubectl 语义校验 |
 | `sandbox_runner` | 不带生产凭据的预执行校验 | 本地受限容器 |
 | `cluster_validator` | 真实 API server dry-run 和影响分析 | MCP/Host Executor 适配器 |
@@ -138,13 +163,15 @@ PENDING_APPROVAL --取消--> CANCELED
 
 ```text
 app/
-  api/                 # FastAPI 路由与鉴权
+  api/                 # 工单 FastAPI 路由与鉴权
   db/                  # 会话、迁移、仓储
   models/              # Pydantic/SQLAlchemy 数据模型
-  work_orders/         # 队列、租约、状态机
-  orchestration/       # LangGraph 图与恢复逻辑
-  context/             # 证据归一化与采集适配器
-  agents/              # diagnosis_agent、planner_agent
+  work_orders/         # 业务队列、上下文租约、状态机与提交意图
+  agent_gateway/       # Agent HTTP 客户端、提交与结果对账
+  agent_service/       # 独立服务入口、Session、分析队列与运行器
+  orchestration/       # Agent 服务内 LangGraph 图与恢复逻辑
+  context/             # Worker 的证据归一化与采集适配器
+  agents/              # Agent 服务调用的 diagnosis_agent、planner_agent
   policy/              # command_guard、allowlist、risk、rollback
   adapters/            # MCP、Prometheus、Host Executor
   validation/          # sandbox、cluster_dry_run
@@ -155,16 +182,17 @@ app/
 
 ## 5. Agent 与流程编排
 
-不保留当前任意路由的 `Supervisor → OPS / RESEARCH / CHAT` 作为事故处理主路径。事故处理采用确定性状态图，保留两个有限职责的 LLM 节点：
+保留现有项目随时访问 Chat 与分析的服务形态，将诊断和规划能力收敛到独立 KubernetesAgent 服务。Chat 与工单使用同一套 Agent 能力及 Session 基础设施，但使用不同入口和明确的任务类型。工单分析采用确定性的诊断/规划状态图，现有 `Supervisor → OPS / RESEARCH / CHAT` 的任意路由不能作为工单业务状态迁移或集群写入的授权依据。
 
 | 角色 | 范式 | 权限 |
 | --- | --- | --- |
-| 工单编排器 | 确定性状态机 | 无集群写权限 |
-| 诊断 Agent | ReAct | 只读 MCP、指标、日志、RAG |
-| 规划 Agent | 结构化输出 | 不绑定执行工具 |
-| 策略/执行/回滚/验证 | 普通代码 | 通过受控适配器调用远端 |
+| 控制面工单编排器 | 确定性业务状态机 | 通过受控模块管理交接、审批与执行 |
+| 上下文 Worker | 确定性只读采集 | 只读观测接口，不加载诊断/规划图 |
+| Agent 服务内诊断 Agent | ReAct | 只读 MCP、指标、日志、RAG |
+| Agent 服务内规划 Agent | 结构化输出 | 不绑定执行工具 |
+| 控制面策略/执行/回滚/验证 | 普通代码 | 通过受控适配器调用远端 |
 
-普通聊天可继续保留 `CHAT` 节点，但不得参与生产工单执行。
+普通聊天可继续保留 `CHAT` 节点，支持人工发起分析；工单后台运行无需浏览器在线或用户先发送聊天消息。两种入口均不能通过聊天文本绕过策略、审批或直接调用集群写端点。
 
 ### 5.1 故障上下文
 
@@ -197,9 +225,50 @@ app/
 }
 ```
 
+### 5.2 工单 Session 与分析运行
+
+- `AgentSession` 分为 `chat` 和 `work_order` 两类。普通 Chat 由用户创建 Session；工单 Session 由控制面按稳定的 `work_order_id` 关联键创建，一张工单固定关联一个 Session，二者由服务端唯一约束保证绑定，不能复用默认 `thread_id`。
+- Session 是对话与分析历史容器；`AnalysisRun` 是一次明确输入下的后台诊断/规划运行。人工重试仍使用原工单 Session，但创建新的 `run_id`，绑定当次 `attempt_count`、上下文版本/哈希与控制面分析代次。自动传输重试不创建新 Run。
+- 每个 Run 使用独立 Checkpoint 标识，例如 `session_id + run_id`，恢复同一 Run 复用该标识。旧轮次的消息和结果保留为历史，本轮模型输入只包含显式选择并标明来源的历史，不能自动把旧结论当作本轮证据。
+- 首期同一工单 Session 的有效分析 Run 串行执行；数据库运行租约、代次与条件提交约束跨进程竞争，不能只依赖进程内锁。不同 Session 可并发，服务对总并发、排队长度、单次时长及工具调用设置上限，并为交互 Chat 与后台工单分配容量，避免批量工单阻塞 Chat。
+- UI 可从工单进入关联 Session，查看上下文摘要、消息、运行状态、诊断和命令草案，不展示模型内部思维链。经权限校验后可补充信息并显式发起新一轮分析；有后台 Run 时先等待或取消，不并发修改同一 Session。
+- 追问与重新分析不直接推进工单执行。新上下文或计划生成新版本；已审批计划保持不可变，发生变更时按审批规则重新校验。`DIAGNOSED` 工单可经显式重新分析操作进入 `CONTEXT_READY`，沿用或显式选择不可变上下文并创建新 Run/Outbox，接收确认后进入 `DIAGNOSING`；其他业务阶段首期仅允许查看、追问说明。新一轮启动时原草案保留为历史并失去当前候选资格。首期重新采集只通过 `FAILED / ESCALATED` 的人工重试入口进行，其他阶段不提供隐式重新采集，不能由聊天消息放宽状态转换。
+
+### 5.3 异步服务协议与结果交接
+
+以下是 PR2 固化、PR4/PR5 分阶段实现的版本化内部契约；这些 HTTP 路由尚未注册，Session/分析运行持久化结构尚未落地。UI 通过公开 Chat/Session 接口访问，后台工单接口仅允许控制面服务身份调用。
+
+PR2 已提供 `app/agent_gateway/contracts.py` 的版本化请求/响应模型、规范化哈希和网关 Protocol，并使用显式测试替身验证幂等、冲突、Session 关联与取消语义。当前没有注册下列服务端路由，也未实现 HTTP 客户端、持久 Session 或分析运行器；其中上下文快照仍为不透明封装，实际 `FaultContext` 结构在 PR4 定义。
+
+| 接口 | 语义 |
+| --- | --- |
+| `POST /internal/v1/analysis-runs` | 幂等创建或关联工单 Session，并持久接收 Run；持久化后返回 `202` 与 `session_id`、`run_id`、当前运行状态，不等待模型完成 |
+| `GET /internal/v1/analysis-runs/{run_id}` | 查询绑定信息、运行状态及完成后的不可变结果；用于重启后的对账 |
+| `POST /internal/v1/analysis-runs/{run_id}/cancel` | 幂等请求取消运行；已经完成则返回实际状态，业务端仍决定结果是否有效 |
+
+提交至少包含 `schema_version`、`work_order_id`、`run_id`、`attempt_count`、`analysis_generation`、`context_version`、`context_hash`、脱敏的不可变 `FaultContext` 快照、授权目标范围与任务类型。若使用补充消息或历史，必须固定其版本/内容快照；整个规范化输入另计算 `input_hash`，不能只比较上下文哈希而漏掉补充消息变化。关联 Session 由服务端创建/查找，不能靠客户端任意指定别的 Session。输入不包含集群写凭据或审批授权；工具权限由可信服务策略限定，不能由事件文本或模型输出提升。
+
+`run_id` 是幂等键，相同 ID 与相同规范化输入返回既有运行；相同 ID 但输入哈希不同返回冲突。服务端运行状态为 `QUEUED / RUNNING / SUCCEEDED / FAILED / CANCELED`，与工单业务状态分别保存。`SUCCEEDED` 仅表示诊断及草案已产出，不能表示故障已修复或授权执行。
+
+1. 上下文 Worker 在业务事务内保存 `FaultContext`、待提交的 `AgentAnalysisRequest`（Outbox）、工单状态和审计，再释放租约；不在事务中发 HTTP，也不在本地调用 Agent 图。
+2. Dispatcher 短期领取 Outbox，用预先持久化的 `run_id` 提交。HTTP 超时或确认丢失时先按 ID 查询，必要时以同一 ID、同一输入重发。Agent 仅在 Session 与任务都持久化后确认接收，不能使用无法恢复的内存后台任务冒充持久接收。
+3. 控制面确认已接收后将当前有效工单转为 `DIAGNOSING` 并保存 Session 绑定。若确认前崩溃，接管者通过同一 ID 对账，不重复创建 Session 或 Run；若已完成，可在同一事务补记接收并导入结果。
+4. Reconciler 通过定期查询获取状态与结果，每次查询使用短任务租约，查询间隔不持有上下文租约或长事务。首期以轮询为准，不依赖回调送达或浏览器 SSE 连接；未来回调仅作唤醒提示，仍按 ID 查询确认。
+5. 结果包含 Session/Run 标识、输入绑定、输出版本、诊断、证据引用、命令草案和错误摘要。控制面校验结构、目标范围和当前有效绑定，在同一事务中幂等保存结果、更新工单与审计。重复查询不重复落库；未通过校验的结果不能进入 `DIAGNOSED`。当前有效 Run 的永久失败，或无业务取消却在服务端终止取消，须导入错误并按失败规则结束，不能让工单永久停在分析中；已有业务取消时保持 `CANCELED`。
+
+### 5.4 两侧故障恢复与取消
+
+上下文租约令牌仅保护采集阶段，不能作为已经交接给 Agent 的长期结果令牌。分析阶段使用持久的 `run_id + analysis_generation + attempt_count + context_version/hash` 绑定；控制面重新分析、人工重试或取消时，在事务内使旧绑定失效。取消同时写入待投递取消请求，若提交尚在途则用同一 Run 对账并补发取消。
+
+已提交的业务取消状态不能被迟到的接收确认、分析结果或错误覆盖。Agent 侧取消是尽力中止模型/工具请求，不能保证外部请求立即停止；控制面仍通过绑定检查阻止旧结果生效。过时结果可保留在原 Session 历史中并标记不再适用于当前工单，不能修改当前计划。
+
+Agent 服务的后台运行器使用独立运行租约、数据库时间、运行代次与持久化截止时间管理只读任务，服务重启后从队列/Checkpoint 恢复；旧运行器不能提交新代次的结果。Checkpoint 负责节点恢复，持久化 Run/结果负责服务协议事实，工单表负责业务状态，三者不能互相替代。模型调用重放可能有额外费用和不同输出，不宣称跨服务 exactly-once；用稳定运行 ID 和幂等落库保证结果一致。
+
+控制面与 Agent 服务之间的暂时断连采用有上限的退避与总等待期限，保留输入快照和交接状态。确认失败、永久错误或期限耗尽时由控制面记录 `FAILED` 及原因，并使旧 Run 失效；不能因单次网络超时立即判定分析失败，也不能重新采集后盲目新建 Session。审批与执行继续由工单控制面调度，不要求 Agent Session 常驻运行。
+
 ## 6. Command Plan、校验与执行
 
-LLM 可生成 Shell/kubectl 风格的展示命令，但实际执行必须先转为规范化 `CommandSpec`。展示字符串仅用于人工审阅和审计；执行器只接受规范化参数数组。
+独立 Agent 服务可生成 Shell/kubectl 风格的展示命令及候选结构化参数，但返回结果仍是待审查草案。工单控制面的策略模块必须独立校验并生成规范化 `CommandSpec`，实际执行只接受规范化参数数组。Agent 服务不能凭 Session 消息、Run 成功状态或自报的校验结论触发写操作。
 
 ```text
 LLM 命令文本
@@ -386,6 +455,10 @@ Kubernetes 权限遵循最小权限、命名空间边界和无通配符原则；
 ```text
 RootCauseEvent n ── 1    WorkOrder
 WorkOrder      1 ── n    FaultContext
+WorkOrder      1 ── 0..1 AgentSession（类型为 work_order，跨服务关联）
+WorkOrder      1 ── n    AgentAnalysisRequest（控制面 Outbox/结果导入状态）
+AgentSession   1 ── n    AgentMessage
+AgentSession   1 ── n    AnalysisRun（绑定某个上下文版本及处理轮次）
 WorkOrder      1 ── n    RemediationPlan
 RemediationPlan 1 ── n   ApprovalRecord
 RemediationPlan 1 ── n   ExecutionRun
@@ -393,6 +466,8 @@ WorkOrder      1 ── n    AuditEvent
 ```
 
 首期每个新事件创建一张工单；同一 `(source, external_event_id)` 的重复投递只返回既有记录。后续版本可将带有相同显式 `correlation_key` 的多个 `RootCauseEvent` 关联到同一 `WorkOrder`，但不得以模型推断自动合并。
+
+`AgentAnalysisRequest` 由控制面持有，保存稳定 Run ID、输入绑定、提交/查询/取消调度状态和结果导入幂等标识；Agent 服务持有 `AgentSession`、`AgentMessage`、`AnalysisRun`、不可变输出与 Checkpoint。Session 关联使用服务标识，不依赖跨服务外键或共享数据库事务。Session 在首次分析接收时建立，所以尚未分析的工单可以没有 Session。以上模型在 PR4/PR5 增量落地，不能视为 PR1 已实现。
 
 `RemediationPlan` 至少包括：
 
@@ -416,9 +491,9 @@ evidence_refs
 ### Phase 0：工程基线与设计固化
 
 - 新增本设计文档、依赖清单和环境变量模板。
-- 将现有单文件 FastAPI/Agent 拆分为 `app/` 包结构。
+- 增加 `app/` 工单控制面包，保留现有 Chat 服务；独立 Agent 服务的整理与迁移安排在 PR5。
 - 选择 PostgreSQL，接入 SQLAlchemy Async、Alembic 和持久化配置。
-- 迁移当前 `MemorySaver`：聊天记忆与工单状态分离。
+- 明确工单状态与聊天记忆分离；`MemorySaver` 到持久化 Session/Checkpoint 的迁移属于 PR5，不作为 PR1 已交付能力。
 
 验收：现有聊天 API 保持可用，数据库迁移可重复执行。
 
@@ -426,6 +501,7 @@ evidence_refs
 
 - 实现 `root_cause_events`、`work_orders`、`audit_events`。
 - 实现 DAGGER 回调 API、幂等去重和 PostgreSQL Worker 租约。
+- Worker 处理器限定为上下文准备与持久交接接口，不内嵌诊断/规划 Agent；固化未来 Agent 服务的异步协议与 Session 绑定。
 - 前端新增工单列表、详情、人工触发、取消和重试；取消在执行开始后使用 `CANCEL_REQUESTED` 语义。
 - 仅实现 `manual_only` 与 `auto_triage`。
 
@@ -436,18 +512,22 @@ evidence_refs
 - 将当前 stdio Kubernetes MCP 客户端替换为远程 HTTPS MCP 适配器。
 - 集成 Prometheus HTTP 查询、MCP 资源快照与现有 RAG。
 - 定义并落库 `FaultContext` 与证据引用。
-- ReAct 诊断 Agent 只绑定只读 MCP 工具。
+- Worker 完成采集后保存上下文、工单状态与 Outbox 并释放租约，准备交给独立 Agent 服务；未接入服务时提交意图可持久等待。
+- Agent 服务内 ReAct 诊断与只读工具接入在 PR5 实现。
 
 验收：一张工单可展示根因、目标资源快照、关键指标、日志摘要和证据来源。
 
 ### Phase 3：结构化计划与本地策略控制
 
+- 形成独立 Agent 服务的 Chat/工单双入口、Session/Run 持久化、后台分析与 HTTP 交接闭环；工单业务编排不进入 Agent 进程。
 - 定义 `CommandPlan`、`CommandSpec`、风险级别与回滚模型。
 - 实现规划 Agent 的结构化输出和 Prompt 版本记录。
 - 实现 Shell AST/kubectl 参数白名单、目标资源校验和执行目标路由。
 - 初期仅支持查询、Deployment 滚动重启和受限扩容。
 
 验收：不符合白名单、资源不存在、参数越界或缺少回滚方案的计划被本地拒绝。
+
+Phase 2/3 的 PR5 首先验收“独立服务 + Session 诊断/命令草案”，PR6 再验收可执行结构与策略；服务可独立重启，Chat 和工单 Session 不串上下文，重复交接不会产生重复有效 Run 或业务结果。
 
 ### Phase 4：沙箱、dry-run 与审批
 
@@ -483,13 +563,16 @@ evidence_refs
 ```text
 DAGGER 事件接收
 → PostgreSQL 工单
-→ 人工触发
-→ 远程只读 MCP 上下文采集
-→ 诊断/计划草案
-→ 前端展示
+→ 人工/自动触发
+→ 上下文 Worker 通过远程只读 MCP 预填充 FaultContext
+→ 上下文与交接意图持久化，释放采集租约
+→ HTTP 提交给独立 KubernetesAgent 服务
+→ 工单独立 Session 后台诊断/命令草案
+→ 控制面对账导入结果
+→ 原 Chat UI 中的工单工作台与关联 Session 展示
 ```
 
-此切片不具备集群写入能力，不需要先创建执行 RBAC，能先验证 DAGGER 事件格式、工单体验、MCP 连通性和上下文质量。其稳定后再进入命令校验、dry-run、审批和执行阶段。
+普通 Chat 同时由独立 Agent 服务提供，不以工单 Worker 存活或页面在线作为分析前提。此切片不具备集群写入能力，不需要先创建执行 RBAC，能先验证 DAGGER 事件格式、工单体验、MCP 连通性、上下文质量与跨服务 Session 恢复。其稳定后再进入命令校验、dry-run、审批和执行阶段。
 
 ## 12. PR 1：工单基础与安全事件入口
 
@@ -530,3 +613,14 @@ PR 1 的目标是将项目从聊天原型推进为可持久化的本地控制面
 - PostgreSQL 集成测试通过 Alembic 在独立随机 schema 中建表，并检查 ORM/迁移一致性；覆盖并发重复投递、人工操作、脱敏与新应用实例读取。测试结束后清理独立 schema。
 - 本地 HTTP 服务使用 `127.0.0.1:38889`，已验证首次提交 `201`、重复提交 `200`、人工触发进入 `QUEUED`、取消进入 `CANCELED`。可用 `examples/root-cause-event.json` 进行手工测试。
 - PR1 仅接受 `manual_only` 和 `auto_triage`，其他自动化模式拒绝入库。人工操作 API 当前为开发接口，操作者请求头只用于审计；正式部署前还需补齐认证授权。
+
+## 13. PR2：上下文 Worker 交付与验证（2026-10-20）
+
+PR2 已提供独立 Worker 生命周期、PostgreSQL 短事务领取、续租、代次防护、固定处理截止时间、有限退避重试、取消失效与租约回收，以及独立 Agent 服务的交接契约。`PROCESSING → QUEUED` 仅经显式采集恢复入口开放，人工操作不能借此跳过状态约束；`DIAGNOSING` 和真实分析交接仍在 PR5。
+
+- Alembic 新增 `20261020_0002`，空库与已有 PR1 数据均可升级；本地开发库已升级，升级前后的原工单、事件、审计内容摘要一致，ORM/迁移检查通过。
+- 真实 PostgreSQL 验证行锁竞争、SKIP LOCKED、同一 owner 的新旧代次、租约在等待锁/结果持久化期间过期、续租不突破处理截止时间、取消与结果竞争、自动预算耗尽、人工重试，以及真实 Worker 子进程强杀后的接管。
+- 开发处理器不调用 LLM/MCP；演示工单保留独立来源与队列，可通过原工单详情接口查看框架审计，不表示真实诊断或修复完成。
+- 降级会移除新增的调度元数据；已有 Worker 审计时拒绝降级，不自动删除或重写不可变审计。测试只清理各自独立 schema，不对开发工单执行破坏性回退。
+
+测试数量与启动演示结果见 PR 实现计划的 PR2 验证记录；真实上下文、Outbox、Session 与 HTTP 分析服务仍属于后续交付。

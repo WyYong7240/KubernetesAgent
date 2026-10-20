@@ -7,7 +7,7 @@ import re
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -49,7 +49,9 @@ class WorkOrderService:
     def __init__(self, session: AsyncSession):
         self.session = session
 
-    async def ingest_event(self, event: RootCauseEventCreate) -> tuple[RootCauseEvent, WorkOrder, bool]:
+    async def ingest_event(
+        self, event: RootCauseEventCreate, *, queue_name: str = "context"
+    ) -> tuple[RootCauseEvent, WorkOrder, bool]:
         payload = redact_sensitive_values(event.model_dump(mode="json"))
         initial_target = (
             WorkOrderStatus.WAITING_MANUAL
@@ -73,7 +75,8 @@ class WorkOrderService:
                 work_order = WorkOrder(
                     status=WorkOrderStatus.RECEIVED,
                     automation_mode=event.automation_mode,
-                    next_run_at=datetime.now(UTC) if initial_target is WorkOrderStatus.QUEUED else None,
+                    queue_name=queue_name,
+                    next_run_at=await self._database_now() if initial_target is WorkOrderStatus.QUEUED else None,
                 )
                 self.session.add(work_order)
                 await self.session.flush()
@@ -197,6 +200,9 @@ class WorkOrderService:
                 )
             except InvalidStateTransition as error:
                 raise WorkOrderStateError(str(error)) from error
+            if target is WorkOrderStatus.CANCELED:
+                self.clear_context_lease(work_order)
+                work_order.next_run_at = None
             await self.session.flush()
         return work_order
 
@@ -227,11 +233,12 @@ class WorkOrderService:
             except InvalidStateTransition as error:
                 raise WorkOrderStateError(str(error)) from error
             if update_next_run:
-                work_order.next_run_at = datetime.now(UTC)
-                work_order.lease_owner = None
-                work_order.lease_expires_at = None
+                work_order.next_run_at = await self._database_now()
+                self.clear_context_lease(work_order)
             if increment_attempt:
                 work_order.attempt_count += 1
+                work_order.auto_retry_count = 0
+                work_order.last_error_code = None
             await self.session.flush()
         return work_order
 
@@ -251,9 +258,11 @@ class WorkOrderService:
         event_type: AuditEventType,
         actor_type: str,
         actor_id: str | None = None,
+        details: dict[str, Any] | None = None,
+        context_recovery: bool = False,
     ) -> None:
         source = work_order.status
-        ensure_transition(source, target)
+        ensure_transition(source, target, context_recovery=context_recovery)
         work_order.status = target
         work_order.row_version += 1
         append_audit_event(
@@ -264,4 +273,19 @@ class WorkOrderService:
             actor_id=actor_id,
             from_status=source,
             to_status=target,
+            details=details,
         )
+
+    async def _database_now(self) -> datetime:
+        if self.session.get_bind().dialect.name == "postgresql":
+            return await self.session.scalar(select(func.clock_timestamp()))
+        # SQLite is retained only for PR1 service tests, never for Worker leases.
+        return datetime.now(UTC)
+
+    @staticmethod
+    def clear_context_lease(work_order: WorkOrder) -> None:
+        work_order.lease_owner = None
+        work_order.lease_expires_at = None
+        work_order.lease_handler = None
+        work_order.lease_started_at = None
+        work_order.processing_deadline_at = None
