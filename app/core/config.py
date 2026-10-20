@@ -17,6 +17,7 @@ class Settings:
     environment: str = "development"
     database_url: str | None = None
     dagger_webhook_secret: str | None = None
+    cors_origins: tuple[str, ...] = ()
 
     @property
     def requires_dagger_signature(self) -> bool:
@@ -31,4 +32,5 @@ class Settings:
             environment=values.get("APP_ENV") or "development",
             database_url=values.get("DATABASE_URL") or None,
             dagger_webhook_secret=values.get("DAGGER_WEBHOOK_SECRET") or None,
+            cors_origins=tuple(origin.strip() for origin in (values.get("CORS_ORIGINS") or "").split(",") if origin.strip()),
         )

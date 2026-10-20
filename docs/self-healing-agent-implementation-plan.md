@@ -4,7 +4,7 @@
 >
 > 设计基线：[self-healing-agent-design.md](self-healing-agent-design.md)
 >
-> 状态：PR1、PR2 已完成并验证；PR3–PR12 为待实施计划。PR 编号是项目交付序号，不是 GitHub Pull Request 编号。
+> 状态：PR1–PR3 已完成并验证；PR4–PR12 为待实施计划。PR 编号是项目交付序号，不是 GitHub Pull Request 编号。
 
 2026-10-20 架构修订：上下文 Worker 只做故障上下文预填充与持久交接；诊断、规划与 Chat 由独立部署的 KubernetesAgent 服务提供，每张工单关联独立 Session。PR2 实现与验证记录见第 3.1 节；真实上下文预填充、Outbox 和独立 Agent Session/服务仍按 PR4/PR5 交付，不能将 PR1/PR2 验证视为已完成这些能力。
 
@@ -34,7 +34,7 @@ Phase 是设计中的能力阶段，一个 Phase 可以拆成多个 PR。以下�
 | --- | --- | --- | --- | --- |
 | PR1 | 工单基础与事件接收，已完成 | Phase 0 / 1 | 无 | 事件持久化、幂等、工单人工操作 |
 | PR2 | 上下文 Worker、租约与交接契约，已完成 | Phase 1 | PR1 | 两个 Worker 安全竞争，只读任务可恢复，固化独立 Agent 服务接口 |
-| PR3 | Chat UI 内的工单工作台 | Phase 1 | PR1；进度联调依赖 PR2 | 保留聊天，浏览工单、审计、触发、取消、重试，预留 Session 关联 |
+| PR3 | Chat UI 内的工单工作台，已完成 | Phase 1 | PR1；进度联调依赖 PR2 | 保留聊天，浏览工单、审计、触发、取消、重试，预留 Session 关联 |
 | PR4 | 只读上下文预填充与持久交接意图 | Phase 2 | PR2 | 真实 FaultContext 落库后释放租约，待分析请求可持久等待 |
 | PR5 | 独立 Agent 服务、工单 Session 与诊断草案 | Phase 2 / 3 | PR2 契约、PR3、PR4 | Chat/工单双入口，Session 异步诊断与命令草案，跨服务结果恢复 |
 | PR6 | 结构化计划与命令策略 | Phase 3 | PR5 | 候选动作转为可审查的 CommandSpec，危险计划被拒绝 |
@@ -133,6 +133,28 @@ PostgreSQL Worker 测试在随机 `pr2_test_*` schema 内运行并清理，PR1 �
 - 前端构建通过，完成上述核心操作的浏览器验证。正式部署认证在 PR7 接入。
 
 主要交付位置：`k8sAgentUI/`、工单查询 API 和前后端契约。
+
+### 4.1 PR3 实施与验证记录（2026-10-20）
+
+已交付 Vue 工作台导航、工单列表/详情/审计、分页筛选、人工操作原因窗口、5 秒轮询、加载/空状态/异常反馈、详情地址恢复与窄屏布局。Chat 组件保持挂载，切换保留历史、未发送输入和当前工单；原 `/api/chat` 请求格式保留，地址改为可配置同源代理，Markdown 增加 DOMPurify 净化。工单 Session 显示待创建状态，未接入普通聊天线程。
+
+控制面新增 `GET /api/v1/work-orders/search` 分页响应，保留 PR1 裸数组列表与原操作路径。新增响应字段 `allowed_actions`、`is_demo`，列表补齐事件摘要与目标范围。人工操作请求体可选，提供时校验非空原因并与状态变更同事务写入审计，原无请求体客户端继续可用。无数据库结构变化，迁移版本仍为 `20261020_0002`。完整契约见 [工单工作台 API](work-order-api.md)。
+
+| 检查 | 结果 | 范围 |
+| --- | --- | --- |
+| 全量测试，指定本地 PostgreSQL 测试连接 | 57 passed | PR1/PR2 回归、分页/筛选/同时间戳稳定排序、多事件不重复计数、空页总数、操作原因/冲突、CORS 配置 |
+| 默认测试，未指定测试连接 | 28 passed，29 skipped | PostgreSQL 集成测试按约定跳过，保留既有 Starlette/httpx 弃用提示 |
+| 前端生产构建 | 通过 | 常用语法高亮语言按需收窄，JS 约 327 kB，无大分包警告 |
+| 依赖检查 | 0 vulnerabilities | 增加 DOMPurify，并更新锁文件内兼容版本的前端依赖 |
+| 浏览器核心操作 | 通过 | 事件生成的合成工单可见、填写原因后触发/取消、刷新持久化、人工重试计数与审计、脱敏 JSON |
+| 浏览器查询与冲突 | 通过 | 15 条数据翻页、来源空结果、另一客户端先触发后的 409、404、后端中断后保留旧数据并暂停详情操作 |
+| Chat 兼容 | HTTP 测试替身通过 | 切换保留输入与工单选择、提交原 thread_id 协议、回复可见、恶意 HTML 事件属性被净化；未调用真实 LLM/MCP |
+| 390 × 844 窄屏 | 通过 | 单栏列表/详情切换、返回列表，文档宽度与窗口同为 390，无横向溢出 |
+| 编译与差异检查 | 通过 | `compileall`、差异空白检查，无新增数据库迁移 |
+
+浏览器验收使用 `tests/workbench_server.py`，通过 Alembic 建立独立 `pr3_ui_*` schema；合成事件与真实 PR2 DemoHandler 记录仅写入该 schema。验收后停止服务并清理测试 schema，未修改原开发工单；最终预览已切回真实开发 API。桌面与窄屏截图见上述接口文档。浏览器使用应用内浏览器完成，browser-act 因无已配置浏览器未使用。
+
+PR3 不实现真实上下文采集、Outbox、独立 Agent 分析、Session 持久化、审批或集群执行。下一步 PR4/PR5 按原边界推进，需用户另行确认。
 
 ## 5. PR4：只读上下文预填充、FaultContext 与持久交接意图
 
@@ -357,4 +379,4 @@ PostgreSQL Worker 测试在随机 `pr2_test_*` schema 内运行并清理，PR1 �
 5. 跑真实 PostgreSQL 的双 Worker、租约回收与迟到结果测试，并回归 PR1 的事件、人工操作与幂等测试。
 6. 补充启动说明和故障恢复演示；PR4 接真实采集与持久交接意图，PR5 完成独立 Agent 服务、Chat/工单 Session 及跨服务联调。PR3 工作台可在 API 契约稳定后单独推进。
 
-上述 PR2 工作已按第 3.1 节完成。下一步可按 PR3 实现原 Chat UI 内的工单工作台，或在具备只读 MCP/Prometheus 条件后进入 PR4；后续 PR 是否启动由用户另行确认。
+上述 PR2 工作已按第 3.1 节完成，PR3 工作台已按第 4.1 节交付。后续可在具备只读 MCP/Prometheus 条件后进入 PR4，PR5 完成独立 Agent 服务及工单 Session；是否启动由用户另行确认。

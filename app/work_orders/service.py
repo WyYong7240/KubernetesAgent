@@ -7,7 +7,7 @@ import re
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, func, select, true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -151,7 +151,7 @@ class WorkOrderService:
     async def list_work_orders(self, limit: int = 50) -> list[WorkOrder]:
         statement = (
             select(WorkOrder)
-            .order_by(WorkOrder.created_at.desc())
+            .order_by(WorkOrder.created_at.desc(), WorkOrder.id.desc())
             .limit(limit)
         )
         if self.session.in_transaction():
@@ -159,30 +159,59 @@ class WorkOrderService:
         async with self.session.begin():
             return list((await self.session.scalars(statement)).all())
 
-    async def trigger_manual(self, work_order_id: UUID, actor_id: str | None) -> WorkOrder:
+    async def search_work_orders(
+        self, *, page: int, page_size: int, status: WorkOrderStatus | None = None, source: str | None = None
+    ) -> tuple[list[WorkOrder], int]:
+        filters = []
+        if status is not None:
+            filters.append(WorkOrder.status == status)
+        if source:
+            filters.append(WorkOrder.root_cause_events.any(RootCauseEvent.source == source.strip().lower()))
+        # A single statement supplies the count and page from the same database snapshot,
+        # including the total when the requested page is empty.
+        page_ids = (
+            select(WorkOrder.id, WorkOrder.created_at)
+            .where(*filters)
+            .order_by(WorkOrder.created_at.desc(), WorkOrder.id.desc())
+            .offset((page - 1) * page_size).limit(page_size).subquery()
+        )
+        count = select(func.count(WorkOrder.id).label("total")).where(*filters).subquery()
+        statement = (
+            select(WorkOrder, count.c.total).select_from(count)
+            .outerjoin(page_ids, true()).outerjoin(WorkOrder, WorkOrder.id == page_ids.c.id)
+            .options(selectinload(WorkOrder.root_cause_events))
+            .order_by(page_ids.c.created_at.desc(), page_ids.c.id.desc())
+        )
+        async with self.session.begin():
+            rows = (await self.session.execute(statement)).all()
+        return [row[0] for row in rows if row[0] is not None], rows[0][1]
+
+    async def trigger_manual(self, work_order_id: UUID, actor_id: str | None, reason: str | None = None) -> WorkOrder:
         return await self._change_state(
             work_order_id,
             WorkOrderStatus.QUEUED,
             event_type=AuditEventType.MANUAL_TRIGGERED,
             actor_type="human",
             actor_id=actor_id,
+            reason=reason,
             update_next_run=True,
             allowed_sources={WorkOrderStatus.WAITING_MANUAL},
         )
 
-    async def retry(self, work_order_id: UUID, actor_id: str | None) -> WorkOrder:
+    async def retry(self, work_order_id: UUID, actor_id: str | None, reason: str | None = None) -> WorkOrder:
         return await self._change_state(
             work_order_id,
             WorkOrderStatus.QUEUED,
             event_type=AuditEventType.RETRY_REQUESTED,
             actor_type="human",
             actor_id=actor_id,
+            reason=reason,
             update_next_run=True,
             increment_attempt=True,
             allowed_sources={WorkOrderStatus.FAILED, WorkOrderStatus.ESCALATED},
         )
 
-    async def cancel(self, work_order_id: UUID, actor_id: str | None) -> WorkOrder:
+    async def cancel(self, work_order_id: UUID, actor_id: str | None, reason: str | None = None) -> WorkOrder:
         async with self.session.begin():
             work_order = await self._get_work_order_for_update(work_order_id)
             target = (
@@ -197,6 +226,7 @@ class WorkOrderService:
                     event_type=AuditEventType.CANCELLATION_REQUESTED,
                     actor_type="human",
                     actor_id=actor_id,
+                    details={"reason": reason} if reason else None,
                 )
             except InvalidStateTransition as error:
                 raise WorkOrderStateError(str(error)) from error
@@ -214,6 +244,7 @@ class WorkOrderService:
         event_type: AuditEventType,
         actor_type: str,
         actor_id: str | None,
+        reason: str | None = None,
         update_next_run: bool = False,
         increment_attempt: bool = False,
         allowed_sources: set[WorkOrderStatus] | None = None,
@@ -229,6 +260,7 @@ class WorkOrderService:
                     event_type=event_type,
                     actor_type=actor_type,
                     actor_id=actor_id,
+                    details={"reason": reason} if reason else None,
                 )
             except InvalidStateTransition as error:
                 raise WorkOrderStateError(str(error)) from error

@@ -59,7 +59,7 @@
           </div>
           <div class="status-indicator">
             <div class="dot" :class="{ 'is-online': isConnected }"></div>
-            <span>{{ isConnected ? 'Agent 在线' : '连接中...' }}</span>
+            <span>{{ isConnected === null ? '等待连接' : isConnected ? '连接正常' : '连接失败' }}</span>
           </div>
         </div>
       </header>
@@ -108,6 +108,7 @@
           ></textarea>
           <button 
             class="send-btn" 
+            aria-label="发送消息"
             @click="sendMessage()" 
             :disabled="isLoading || !inputText.trim()"
           >
@@ -188,7 +189,9 @@
 <script setup>
 import { ref, computed, nextTick, onMounted, watch } from 'vue';
 import { marked } from 'marked';
-import hljs from 'highlight.js';
+import DOMPurify from 'dompurify';
+import { chatApiBase } from '../api';
+import hljs from 'highlight.js/lib/common';
 import 'highlight.js/styles/github-dark.css';
 
 marked.setOptions({
@@ -213,7 +216,7 @@ const chatHistory = ref({});
 const currentThreadId = ref('');
 const inputText = ref('');
 const isLoading = ref(false);
-const isConnected = ref(true);
+const isConnected = ref(null);
 const messagesContainer = ref(null);
 const textareaRef = ref(null);
 
@@ -422,7 +425,7 @@ const deleteChat = (id) => {
   }
 };
 
-const renderMarkdown = (text) => marked(text || '');
+const renderMarkdown = (text) => DOMPurify.sanitize(marked(text || ''));
 
 const scrollToBottom = async () => {
   await nextTick();
@@ -465,7 +468,7 @@ const sendMessage = async () => {
   const activeThreadId = currentThreadId.value;
 
   try {
-    const response = await fetch('http://localhost:38888/api/chat', {
+    const response = await fetch(`${chatApiBase}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ message: text, thread_id: activeThreadId })
@@ -474,8 +477,10 @@ const sendMessage = async () => {
     if (!response.ok) throw new Error('网络响应异常');
 
     const data = await response.json();
+    isConnected.value = true;
     chatHistory.value[activeThreadId].push({ role: 'ai', content: data.reply });
   } catch (error) {
+    isConnected.value = false;
     console.error('API Error:', error);
     chatHistory.value[activeThreadId].push({ role: 'ai', content: '**❌ 抱歉，与 K8s Agent 后端的连接发生故障。**' });
   } finally {
@@ -490,16 +495,6 @@ const sendMessage = async () => {
 <style>
 /* ================= 全局重置区 ================= */
 /* 🌟 核心修复 1：彻底粉碎 Vue/Vite 默认样式的干扰 */
-html, body, #app { 
-  margin: 0 !important; 
-  padding: 0 !important; 
-  width: 100% !important; 
-  height: 100% !important; 
-  max-width: 100% !important; /* 覆盖 Vite 默认的 max-width: 1280px */
-  overflow: hidden !important; 
-  background-color: #ffffff !important; /* 强制白底，消灭黑边 */
-  text-align: left !important; /* 强制左对齐，解决居中问题 */
-}
 
 /* 打印 PDF 时的媒体查询保持不变 */
 @media print {

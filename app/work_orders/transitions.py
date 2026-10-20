@@ -77,6 +77,18 @@ class InvalidStateTransition(ValueError):
     pass
 
 
+def allowed_manual_actions(status: WorkOrderStatus) -> list[str]:
+    actions = []
+    if status is WorkOrderStatus.WAITING_MANUAL:
+        actions.append("trigger")
+    if status in {WorkOrderStatus.FAILED, WorkOrderStatus.ESCALATED}:
+        actions.append("retry")
+    targets = ALLOWED_TRANSITIONS[status]
+    if WorkOrderStatus.CANCELED in targets or WorkOrderStatus.CANCEL_REQUESTED in targets:
+        actions.append("cancel")
+    return actions
+
+
 def ensure_transition(
     source: WorkOrderStatus, target: WorkOrderStatus, *, context_recovery: bool = False
 ) -> None:

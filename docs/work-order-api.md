@@ -1,0 +1,59 @@
+# PR3 工单工作台 API
+
+控制面入口为 `app.main:app`，开发端口为 `38889`。工单与 Chat 使用独立后端；Chat 继续使用旧服务的 `/api/chat`，不将普通聊天线程作为工单 Session。
+
+## 分页查询
+
+`GET /api/v1/work-orders/search?page=1&page_size=12&status=WAITING_MANUAL&source=dagger`
+
+| 参数 | 规则 |
+| --- | --- |
+| `page` | 从 1 开始，最大 1000000，默认 1 |
+| `page_size` | 1–100，默认 12 |
+| `status` | 可选，精确匹配工单状态枚举，不传表示所有状态 |
+| `source` | 可选，最长 64 字符，去除首尾空白、转小写后精确匹配来源 |
+
+响应为 `{ "items": [...], "total": 15, "page": 1, "page_size": 12 }`。每项包含原工单字段，以及 `source`、`root_cause_summary`、`scope`、`allowed_actions` 和 `is_demo`。摘要取最早接收的关联事件，按 `received_at, id` 确定；来源过滤匹配任一关联事件，不重复计数。分页数据与总数在同一 SQL 语句中读取；空页也返回正确总数。
+
+列表按 `created_at DESC, id DESC` 稳定排序。当前使用实时页码分页，新增工单或状态变化会改变各页内容，不承诺跨多次请求冻结快照。前端每 5 秒重新读取当前页与选中详情；切换到 Chat、页面不可见、打开操作窗口时暂停轮询。用户也可暂停自动刷新。
+
+原 `GET /api/v1/work-orders?limit=50` 保留裸数组响应，原详情路由保持不变。新增字段不改变事件入口、领取队列或状态机语义。
+
+## 人工操作
+
+`POST /api/v1/work-orders/{id}/trigger`、`/retry`、`/cancel` 继续可不带请求体调用；新增可选请求体：
+
+```json
+{ "reason": "已确认影响范围，开始处理" }
+```
+
+提供请求体时 `reason` 为必填字符串，最长 1000 字符；去空白后不能为空，不接受额外字段。原因写入对应审计事件的 `details.reason`，与业务状态变更在同一事务内提交。开发用 `X-Actor-Id` 最长 128 字符，仍只是调用者声明，正式身份认证由 PR7 实现。
+
+工作台要求填写操作原因及开发操作者，并阻止重复提交。网络中断或服务端错误可能意味着操作结果尚未确认，此时不自动重发，提示先关闭窗口并刷新确认。状态冲突返回 409，前端展示冲突并刷新实际状态；404 与 422 分别展示不存在和输入错误提示。
+
+`allowed_actions` 来自后端现有状态约束：
+
+| 条件 | 操作 |
+| --- | --- |
+| `WAITING_MANUAL` | `trigger` |
+| `FAILED`、`ESCALATED` | `retry` |
+| 现有状态机允许进入 `CANCELED` 或 `CANCEL_REQUESTED` | `cancel` |
+
+按钮仅提供操作提示，服务端在锁定工单后重新校验。人工操作不会扩展允许的状态迁移。`is_demo` 根据服务端内部 `demo:` 队列判断，不根据事件来源名称或前端参数推断。
+
+## 前后端连接
+
+Vite 开发代理将 `/api/v1` 转发至 `CONTROL_API_TARGET`（默认 `http://127.0.0.1:38889`），将 `/api/chat` 转发至 `CHAT_API_TARGET`（默认 `http://127.0.0.1:38888`）。浏览器默认同源请求，无需打开 CORS。部署静态页面时，可由反向代理继续分流两个路径，或构建时分别配置 `VITE_CONTROL_API_BASE`、`VITE_CHAT_API_BASE`。
+
+直接跨域访问控制面时，设置服务端 `CORS_ORIGINS`，用逗号分隔明确的来源；默认为空。只允许 GET/POST 和 `Content-Type`、`X-Actor-Id` 请求头，不启用跨域凭据。生产部署的身份与权限控制仍需 PR7 完成。
+
+## 页面与能力边界
+
+- 工单详情 URL 为 `#/orders/{uuid}`，刷新后从数据库重新读取；Chat 与工单视图切换保留聊天内容、未发送输入及工单选择。
+- 事件、审计和原因使用文本插值/JSON 展示；Chat Markdown 经 DOMPurify 净化。根因置信度标注为事件来源报告，不作为控制面校验结论。
+- 页面明确标识演示工单、待接入的上下文采集和 Agent Session。PR3 不启动真实处理器、创建分析 Session、运行 LLM 或执行集群命令。
+- 无新增数据表或字段；数据库仍使用 `20261020_0002`，无需新增迁移。
+
+![桌面工单与审计](images/pr3-workbench.png)
+
+窄屏布局见 [移动端截图](images/pr3-workbench-mobile.png)。截图为独立测试 schema 中的合成事件，未包含现有业务工单。

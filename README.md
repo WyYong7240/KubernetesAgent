@@ -123,6 +123,37 @@ python -m pytest -q
 
 集成测试覆盖迁移重复执行、ORM/迁移一致性、事件创建与并发幂等、脱敏、人工操作及新应用实例读取已有工单。
 
+### PR3：Chat 与工单工作台
+
+在现有 Vue 页面内切换“故障工单”和“Agent 对话”。工单支持分页、状态/来源筛选、详情、脱敏事件、审计时间线、填写原因后触发/取消/重试，以及每 5 秒轮询。选中工单的地址可直接打开，刷新后重新读取数据库。演示工单和未接入的 Agent Session 有明确提示。
+
+```powershell
+# 终端 1：按前文准备数据库后启动真实工单 API
+python -m uvicorn app.main:app --host 127.0.0.1 --port 38889
+
+# 终端 2：需要普通 Chat 时启动原 Agent（需要已有模型/MCP 配置）
+python k8sAgent.py
+
+# 终端 3：启动工作台
+cd k8sAgentUI
+npm ci
+npm run dev
+```
+
+打开 `http://127.0.0.1:5173`。开发代理默认将工单请求转至 `38889`，Chat 转至 `38888`；两者可独立启动，Chat 不可用不会阻止工单浏览。配置示例见 `k8sAgentUI/.env.example`，需要覆盖时新建 `.env.local`，不覆盖根目录已有 `.env`。端口冲突时以 Vite 实际输出为准。
+
+前端构建使用 `npm run build`。产物在 `k8sAgentUI/dist`，部署时需要配置 `/api/v1`、`/api/chat` 反向代理，或使用两个 `VITE_*_API_BASE`；`vite preview` 不提供开发 API 代理。直接跨域时控制面需要明确配置 `CORS_ORIGINS`。
+
+浏览器验收可使用独立测试服务：在仓库根目录执行 `python tests/workbench_server.py`，它通过 Alembic 建立随机 `pr3_ui_*` schema 并加入合成工单，提供明确标识的 Chat HTTP 测试替身，不调用真实模型或集群。在前端终端临时设置以下变量后运行 `npm run dev`：
+
+```powershell
+$env:CONTROL_API_TARGET = 'http://127.0.0.1:38890'
+$env:CHAT_API_TARGET = 'http://127.0.0.1:38890'
+npm run dev
+```
+
+测试服务正常退出时清理私有 schema；结束后移除上述临时变量或使用新终端恢复真实后端。浏览器验收记录、接口兼容与配置说明见 [PR3 工单工作台 API](docs/work-order-api.md)。本地操作身份仍是开发标识，PR7 接入正式认证。
+
 ### PR2：上下文 Worker 与故障恢复
 
 Worker 是独立进程，不在 FastAPI 请求中启动，也不在进程内加载诊断/规划 Agent。PR2 默认入口明确报告未配置业务处理器并退出，不领取或回收真实业务工单：

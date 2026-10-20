@@ -1,6 +1,8 @@
 /k8s_rag_db
 /website
 /k8sAgentUI/node_modules
+/k8sAgentUI/dist/
+/k8sAgentUI/.env.local
 *.egg-info/
 .pytest_cache/
 __pycache__/

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import verify_dagger_signature
@@ -15,7 +15,12 @@ from app.models.api import (
     RootCauseEventReceipt,
     WorkOrderDetailResponse,
     WorkOrderResponse,
+    WorkOrderActionRequest,
+    WorkOrderPageResponse,
+    WorkOrderSummaryResponse,
 )
+from app.models.enums import WorkOrderStatus
+from app.work_orders.transitions import allowed_manual_actions
 from app.work_orders.service import WorkOrderNotFoundError, WorkOrderService, WorkOrderStateError
 
 router = APIRouter(prefix="/api/v1", tags=["work-orders"])
@@ -37,6 +42,8 @@ def work_order_response(work_order: WorkOrder) -> WorkOrderResponse:
         last_error_code=work_order.last_error_code,
         created_at=work_order.created_at,
         updated_at=work_order.updated_at,
+        allowed_actions=allowed_manual_actions(work_order.status),
+        is_demo=work_order.queue_name.startswith("demo:"),
     )
 
 
@@ -55,7 +62,7 @@ def detail_response(work_order: WorkOrder) -> WorkOrderDetailResponse:
                 payload_hash=event.payload_hash,
                 received_at=event.received_at,
             )
-            for event in work_order.root_cause_events
+            for event in sorted(work_order.root_cause_events, key=lambda item: (item.received_at, item.id))
         ],
         audit_events=[
             AuditEventResponse(
@@ -68,7 +75,7 @@ def detail_response(work_order: WorkOrder) -> WorkOrderDetailResponse:
                 details=event.details,
                 created_at=event.created_at,
             )
-            for event in work_order.audit_events
+            for event in sorted(work_order.audit_events, key=lambda item: (item.created_at, item.id))
         ],
     )
 
@@ -105,6 +112,31 @@ async def list_work_orders(
     return [work_order_response(item) for item in await WorkOrderService(session).list_work_orders(bounded_limit)]
 
 
+@router.get("/work-orders/search", response_model=WorkOrderPageResponse)
+async def search_work_orders(
+    page: int = Query(default=1, ge=1, le=1_000_000),
+    page_size: int = Query(default=12, ge=1, le=100),
+    status_filter: WorkOrderStatus | None = Query(default=None, alias="status"),
+    source: str | None = Query(default=None, min_length=1, max_length=64),
+    session: AsyncSession = Depends(get_session),
+) -> WorkOrderPageResponse:
+    orders, total = await WorkOrderService(session).search_work_orders(
+        page=page, page_size=page_size, status=status_filter, source=source
+    )
+    items = []
+    for order in orders:
+        events = sorted(order.root_cause_events, key=lambda item: (item.received_at, item.id))
+        event = events[0] if events else None
+        payload = event.payload if event else {}
+        items.append(WorkOrderSummaryResponse(
+            **work_order_response(order).model_dump(),
+            source=event.source if event else None,
+            root_cause_summary=payload.get("root_cause", {}).get("summary"),
+            scope=payload.get("scope"),
+        ))
+    return WorkOrderPageResponse(items=items, total=total, page=page, page_size=page_size)
+
+
 @router.get("/work-orders/{work_order_id}", response_model=WorkOrderDetailResponse)
 async def get_work_order(
     work_order_id: UUID,
@@ -121,15 +153,16 @@ async def change_state_response(
     work_order_id: UUID,
     actor_id: str | None,
     session: AsyncSession,
+    reason: str | None = None,
 ) -> WorkOrderResponse:
     service = WorkOrderService(session)
     try:
         if operation == "trigger":
-            work_order = await service.trigger_manual(work_order_id, actor_id)
+            work_order = await service.trigger_manual(work_order_id, actor_id, reason)
         elif operation == "retry":
-            work_order = await service.retry(work_order_id, actor_id)
+            work_order = await service.retry(work_order_id, actor_id, reason)
         else:
-            work_order = await service.cancel(work_order_id, actor_id)
+            work_order = await service.cancel(work_order_id, actor_id, reason)
         return work_order_response(work_order)
     except WorkOrderNotFoundError as error:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Work order not found.") from error
@@ -140,25 +173,28 @@ async def change_state_response(
 @router.post("/work-orders/{work_order_id}/trigger", response_model=WorkOrderResponse)
 async def trigger_work_order(
     work_order_id: UUID,
-    x_actor_id: str | None = Header(default=None),
+    x_actor_id: str | None = Header(default=None, max_length=128),
+    action: WorkOrderActionRequest | None = Body(default=None),
     session: AsyncSession = Depends(get_session),
 ) -> WorkOrderResponse:
-    return await change_state_response("trigger", work_order_id, x_actor_id, session)
+    return await change_state_response("trigger", work_order_id, x_actor_id, session, action.reason if action else None)
 
 
 @router.post("/work-orders/{work_order_id}/retry", response_model=WorkOrderResponse)
 async def retry_work_order(
     work_order_id: UUID,
-    x_actor_id: str | None = Header(default=None),
+    x_actor_id: str | None = Header(default=None, max_length=128),
+    action: WorkOrderActionRequest | None = Body(default=None),
     session: AsyncSession = Depends(get_session),
 ) -> WorkOrderResponse:
-    return await change_state_response("retry", work_order_id, x_actor_id, session)
+    return await change_state_response("retry", work_order_id, x_actor_id, session, action.reason if action else None)
 
 
 @router.post("/work-orders/{work_order_id}/cancel", response_model=WorkOrderResponse)
 async def cancel_work_order(
     work_order_id: UUID,
-    x_actor_id: str | None = Header(default=None),
+    x_actor_id: str | None = Header(default=None, max_length=128),
+    action: WorkOrderActionRequest | None = Body(default=None),
     session: AsyncSession = Depends(get_session),
 ) -> WorkOrderResponse:
-    return await change_state_response("cancel", work_order_id, x_actor_id, session)
+    return await change_state_response("cancel", work_order_id, x_actor_id, session, action.reason if action else None)

@@ -1,11 +1,329 @@
 <script setup>
-import HelloWorld from './components/HelloWorld.vue'
-import K8sAgentChat from './components/K8sAgentChat.vue';
-import newUI from './components/newUI.vue';
+import { ref, onMounted, onUnmounted } from "vue";
+import K8sAgentChat from "./components/K8sAgentChat.vue";
+import WorkOrders from "./components/WorkOrders.vue";
+import AppIcon from "./components/AppIcon.vue";
+
+const view = ref(location.hash.startsWith("#/chat") ? "chat" : "orders");
+const orderHash = ref(
+  location.hash.startsWith("#/orders") ? location.hash : "#/orders",
+);
+function syncView() {
+  view.value = location.hash.startsWith("#/chat") ? "chat" : "orders";
+}
+onMounted(() => {
+  window.addEventListener("hashchange", syncView);
+  window.addEventListener("popstate", syncView);
+});
+onUnmounted(() => {
+  window.removeEventListener("hashchange", syncView);
+  window.removeEventListener("popstate", syncView);
+});
 </script>
 
 <template>
-  <!-- <HelloWorld /> -->
-  <K8sAgentChat />
-  <!-- <newUI /> -->
+  <div class="console-shell">
+    <aside class="console-nav no-print">
+      <a class="brand" href="#/orders" aria-label="K8s Copilot 首页">
+        <span class="brand-mark"><AppIcon name="cluster" :size="25" /></span>
+        <span>K8s Copilot<small>OPERATIONS CONSOLE</small></span>
+      </a>
+      <div class="nav-caption">工作空间</div>
+      <nav aria-label="主导航">
+        <a
+          :href="orderHash"
+          :class="['nav-link', { selected: view === 'orders' }]"
+          :aria-current="view === 'orders' ? 'page' : undefined"
+          ><AppIcon name="inbox" />故障工单<span
+            class="nav-dot"
+            v-if="view === 'orders'"
+          ></span
+        ></a>
+        <a
+          href="#/chat"
+          :class="['nav-link', { selected: view === 'chat' }]"
+          :aria-current="view === 'chat' ? 'page' : undefined"
+          ><AppIcon name="chat" />Agent 对话<AppIcon
+            name="arrow-up-right"
+            :size="15"
+        /></a>
+      </nav>
+      <div class="nav-bottom">
+        <div class="nav-note">
+          <AppIcon name="layers" /><strong>从告警到行动</strong>
+          <p>追踪每一次故障，<br />让每一步处理有迹可循。</p>
+        </div>
+        <div class="environment">
+          <span class="env-dot"></span>本地开发环境<span class="env-tag"
+            >DEV</span
+          >
+        </div>
+      </div>
+    </aside>
+    <div class="console-main">
+      <header class="console-topbar no-print">
+        <div>
+          <span>工作空间</span
+          ><AppIcon name="chevron-right" :size="14" /><strong>{{
+            view === "orders" ? "故障工单" : "Agent 对话"
+          }}</strong>
+        </div>
+        <span class="topbar-label"
+          ><AppIcon name="shield" :size="14" />开发工作台</span
+        >
+      </header>
+      <WorkOrders
+        v-show="view === 'orders'"
+        :active="view === 'orders'"
+        @select="(id) => (orderHash = id ? `#/orders/${id}` : '#/orders')"
+      />
+      <div v-show="view === 'chat'" class="chat-pane"><K8sAgentChat /></div>
+    </div>
+  </div>
 </template>
+
+<style scoped>
+.console-shell {
+  display: flex;
+  height: 100dvh;
+  min-width: 320px;
+  background: var(--canvas);
+}
+.console-nav {
+  width: 216px;
+  flex-shrink: 0;
+  background: #111d30;
+  color: #a3b0c2;
+  display: flex;
+  flex-direction: column;
+  padding: 30px 16px 14px;
+}
+.brand {
+  display: flex;
+  gap: 11px;
+  align-items: center;
+  color: #f8fafc;
+  text-decoration: none;
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.4px;
+  padding: 0 6px 43px;
+}
+.brand-mark {
+  width: 39px;
+  height: 43px;
+  display: grid;
+  place-items: center;
+  color: #8ce0cb;
+  background: #203a45;
+  border: 1px solid #35545b;
+  border-radius: 12px;
+}
+.brand small {
+  display: block;
+  font-size: 8px;
+  letter-spacing: 1.7px;
+  color: #8494aa;
+  margin-top: 5px;
+  font-weight: 500;
+}
+.nav-caption {
+  font-size: 10px;
+  letter-spacing: 1.6px;
+  margin: 0 15px 13px;
+  color: #718198;
+}
+.nav-link {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: #aab6c8;
+  text-decoration: none;
+  font-size: 13px;
+  padding: 13px 15px;
+  border-radius: 8px;
+  margin-bottom: 7px;
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+.nav-link:hover {
+  background: #1b2c40;
+  color: white;
+}
+.nav-link.selected {
+  background: #233c43;
+  color: #a0edda;
+}
+.nav-link > svg:last-child:not(:first-child) {
+  margin-left: auto;
+  color: #63788c;
+}
+.nav-dot {
+  margin-left: auto;
+  width: 5px;
+  height: 5px;
+  background: #7cddc2;
+  border-radius: 50%;
+}
+.nav-bottom {
+  margin-top: auto;
+}
+.nav-note {
+  margin: 32px 8px 25px;
+  padding: 18px 12px;
+  border-top: 1px solid #2a374b;
+}
+.nav-note > svg {
+  color: #7c9aab;
+  margin-bottom: 13px;
+}
+.nav-note strong {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  color: #bccada;
+}
+.nav-note p {
+  font-size: 11px;
+  line-height: 1.9;
+  color: #74859c;
+  margin-top: 8px;
+}
+.environment {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid #26354a;
+  padding: 18px 9px 5px;
+  font-size: 10px;
+}
+.env-dot {
+  width: 6px;
+  height: 6px;
+  background: #77c9ad;
+  border-radius: 50%;
+}
+.env-tag {
+  margin-left: auto;
+  font: 9px var(--mono);
+  padding: 3px 5px;
+  border: 1px solid #3a485d;
+  border-radius: 4px;
+}
+.console-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.console-topbar {
+  height: 61px;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--line);
+  background: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 32px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.console-topbar > div {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+}
+.console-topbar strong {
+  font-weight: 500;
+  color: var(--ink);
+}
+.topbar-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 10px;
+}
+.chat-pane {
+  flex: 1;
+  min-height: 0;
+}
+.chat-pane :deep(.sidebar) {
+  width: 190px;
+}
+.chat-pane :deep(.sidebar-header) {
+  display: none;
+}
+.chat-pane :deep(.sidebar-actions) {
+  padding-top: 20px;
+}
+.chat-pane :deep(.right-sidebar) {
+  width: 225px;
+}
+.chat-pane :deep(.main-workspace) {
+  min-width: 0;
+}
+@media (max-width: 1150px) {
+  .console-nav {
+    width: 182px;
+    padding-inline: 10px;
+  }
+  .brand {
+    font-size: 16px;
+    gap: 8px;
+  }
+  .brand small {
+    font-size: 7px;
+    letter-spacing: 1.2px;
+  }
+  .chat-pane :deep(.right-sidebar) {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .console-nav {
+    width: 64px;
+    padding: 19px 8px;
+  }
+  .brand {
+    padding: 0 3px 30px;
+  }
+  .brand > span:last-child,
+  .nav-caption,
+  .nav-note,
+  .environment,
+  .nav-link .nav-dot {
+    display: none;
+  }
+  .nav-link {
+    font-size: 0;
+    gap: 0;
+    padding: 13px;
+  }
+  .nav-link > svg:last-child:not(:first-child) {
+    display: none;
+  }
+  .console-topbar {
+    padding: 0 18px;
+    height: 52px;
+  }
+  .topbar-label {
+    display: none;
+  }
+  .chat-pane :deep(.sidebar) {
+    display: none;
+  }
+}
+@media print {
+  .console-nav,
+  .console-topbar {
+    display: none;
+  }
+  .console-shell,
+  .console-main,
+  .chat-pane {
+    display: block;
+    height: auto;
+  }
+}
+</style>

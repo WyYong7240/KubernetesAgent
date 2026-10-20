@@ -41,3 +41,17 @@ def test_health_endpoint_does_not_require_database() -> None:
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+def test_cors_is_explicit_and_supports_workbench_action_headers() -> None:
+    app = create_app(Settings(cors_origins=("http://localhost:5173",)))
+    with TestClient(app) as client:
+        headers = {"Origin": "http://localhost:5173", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type,x-actor-id"}
+        allowed = client.options("/api/v1/work-orders/example/trigger", headers=headers)
+        assert allowed.status_code == 200
+        assert allowed.headers["access-control-allow-origin"] == "http://localhost:5173"
+        rejected = client.options("/api/v1/work-orders/example/trigger", headers={**headers, "Origin": "http://untrusted.test"})
+        assert rejected.status_code == 400
+        assert "access-control-allow-origin" not in rejected.headers
+    with TestClient(create_app(Settings())) as client:
+        assert "access-control-allow-origin" not in client.get("/healthz", headers={"Origin": "http://localhost:5173"}).headers

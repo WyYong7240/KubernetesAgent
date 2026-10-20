@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.work_orders import router as work_orders_router
 from app.core.config import Settings
@@ -31,6 +32,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.include_router(work_orders_router)
+    if runtime_settings.cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(runtime_settings.cors_origins),
+            allow_methods=["GET", "POST"],
+            allow_headers=["Content-Type", "X-Actor-Id"],
+        )
 
     @app.get("/healthz", tags=["system"])
     async def healthz() -> dict[str, str]:
