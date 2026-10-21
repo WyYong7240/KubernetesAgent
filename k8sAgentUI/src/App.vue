@@ -248,21 +248,6 @@ onUnmounted(() => {
   flex: 1;
   min-height: 0;
 }
-.chat-pane :deep(.sidebar) {
-  width: 190px;
-}
-.chat-pane :deep(.sidebar-header) {
-  display: none;
-}
-.chat-pane :deep(.sidebar-actions) {
-  padding-top: 20px;
-}
-.chat-pane :deep(.right-sidebar) {
-  width: 225px;
-}
-.chat-pane :deep(.main-workspace) {
-  min-width: 0;
-}
 @media (max-width: 1150px) {
   .console-nav {
     width: 182px;
@@ -275,9 +260,6 @@ onUnmounted(() => {
   .brand small {
     font-size: 7px;
     letter-spacing: 1.2px;
-  }
-  .chat-pane :deep(.right-sidebar) {
-    display: none;
   }
 }
 @media (max-width: 760px) {
@@ -308,9 +290,6 @@ onUnmounted(() => {
     height: 52px;
   }
   .topbar-label {
-    display: none;
-  }
-  .chat-pane :deep(.sidebar) {
     display: none;
   }
 }

@@ -1,6 +1,18 @@
 <script setup>
 defineProps({ name: String, size: { type: Number, default: 18 } });
 const paths = {
+  plus: "M12 5v14M5 12h14",
+  "arrow-up": "M12 20V4m-6 6 6-6 6 6",
+  "chevron-down": "m5 9 7 7 7-7",
+  user: "M20 21v-2a6 6 0 0 0-6-6h-4a6 6 0 0 0-6 6v2M16 6a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z",
+  settings:
+    "M4 7h9m4 0h3M4 17h3m4 0h9M17 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM11 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z",
+  history: "M3 4v5h5M3 9a9 9 0 1 1 0 7M12 7v5l3 2",
+  device: "M3 3h18v14H3V3Zm5 18h8m-4-4v4",
+  download: "M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5",
+  trash: "M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7",
+  sparkles:
+    "m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5L12 3ZM20 2v4m-2-2h4",
   cluster:
     "M12 2 21 7v10l-9 5-9-5V7l9-5Zm0 0v7m9-2-6 4M3 7l6 4m3 11v-7m-9 2 6-4m12 4-6-4m-3-4 3 2v2l-3 2-3-2v-2l3-2Z",
   inbox: "M4 4h16v16H4V4Zm0 10h5l1.5 3h3l1.5-3h5M8 8h8M8 11h5",

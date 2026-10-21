@@ -94,6 +94,14 @@ a {
 ::-webkit-scrollbar-track {
   background: transparent;
 }
+@media print {
+  html,
+  body,
+  #app {
+    height: auto;
+    overflow: visible;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
