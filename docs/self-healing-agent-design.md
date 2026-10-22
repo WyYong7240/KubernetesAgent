@@ -1,6 +1,6 @@
 # Kubernetes 自检自愈运维助手：详细设计与实施计划
 
-> 状态：已确认的设计基线；2026-10-20 修订为独立 Agent 服务与工单 Session 架构。2026-10-21 同步：PR1–PR4 与 Chat 页面优化已交付，只读上下文采集已真实联调；独立 Agent 服务与工单 Session 在 PR5 实现
+> 状态：已确认的设计基线；2026-10-20 修订为独立 Agent 服务与工单 Session 架构。2026-10-21 同步：PR1–PR4 已交付，PR5 进行中（服务基础、内部协议与运行租约已落地，诊断仍为 mock 引擎）
 >
 > 范围：在当前 KubernetesAgent 项目中迭代实现；不包含 DSH 插件
 >
@@ -238,9 +238,9 @@ app/
 
 ### 5.3 异步服务协议与结果交接
 
-以下是 PR2 固化、PR4/PR5 分阶段实现的版本化内部契约；这些 HTTP 路由尚未注册，Session/分析运行持久化结构尚未落地。UI 通过公开 Chat/Session 接口访问，后台工单接口仅允许控制面服务身份调用。
+以下是 PR2 固化、PR4/PR5 分阶段实现的版本化内部契约；PR5 已在独立 Agent 服务中注册这些路由并落地 Session/Run 持久化，控制面 Dispatcher/Reconciler 与结果导入仍未实现。UI 通过公开 Chat/Session 接口访问，后台工单接口仅允许控制面服务身份调用。
 
-PR2 已提供 `app/agent_gateway/contracts.py` 的版本化请求/响应模型、规范化哈希和网关 Protocol，并使用显式测试替身验证幂等、冲突、Session 关联与取消语义。当前没有注册下列服务端路由，也未实现 HTTP 客户端、持久 Session 或分析运行器；其中上下文快照仍为不透明封装，实际 `FaultContext` 结构在 PR4 定义。
+PR2 提供了 `app/agent_gateway/contracts.py` 的版本化请求/响应模型、规范化哈希和网关 Protocol，并用测试替身验证幂等、冲突、Session 关联与取消语义。PR4 的 Outbox 直接保存该 `AnalysisRequest` 信封；PR5 的 Agent 服务持久接收后返回 `202`，使用独立的运行租约执行，当前引擎为明确标注的 mock，未调用模型。控制面到 Agent 的 HTTP 客户端、Dispatcher/Reconciler 与结果导入属于 PR5 剩余工作。
 
 | 接口 | 语义 |
 | --- | --- |

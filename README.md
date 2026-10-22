@@ -4,7 +4,7 @@
 
 ## 项目状态与交接入口
 
-截至 2026-10-21，工单系统已完成 PR1–PR4：事件接收、状态机、Worker 租约、工单工作台，以及真实只读上下文采集（MCP + Prometheus）与交接 Outbox；PR5–PR12 尚待实施。下文原 Agent 功能介绍描述旧 Chat Demo，不代表工单自愈闭环已完成。
+截至 2026-10-21，工单系统已完成 PR1–PR4：事件接收、状态机、Worker 租约、工单工作台，以及真实只读上下文采集（MCP + Prometheus）与交接 Outbox；PR5 进行中（独立 Agent 服务、Session/Run 持久化与内部协议已交付，诊断仍为 mock 引擎）；PR6–PR12 待实施。下文原 Agent 功能介绍描述旧 Chat Demo，不代表工单自愈闭环已完成。
 
 - 接手开发先读：[Agent 交接说明](docs/agent-handoff.md)，包含架构边界、代码入口、提交基线、验证记录和 PR5 前置条件。
 - 总体设计：[自愈 Agent 设计](docs/self-healing-agent-design.md)。
@@ -131,6 +131,20 @@ python -m pytest -q
 ```
 
 集成测试覆盖迁移重复执行、ORM/迁移一致性、事件创建与并发幂等、脱敏、人工操作及新应用实例读取已有工单。
+
+### PR5：独立 Agent 服务（进行中）
+
+`app/agent_service/` 是独立部署的 Agent 服务：它持有 `agent_sessions`、`agent_messages` 与 `analysis_runs`，通过 `/internal/v1/analysis-runs` 接收控制面的 `AnalysisRequest`。Run 与 Session 先持久化再返回 `202`；相同 `run_id` 与相同输入幂等返回原 Session/Run，相同 `run_id` 配不同输入返回 `409`。每张工单唯一关联一个 Session，每轮分析拥有独立 Run，同一 Session 同时只允许一个 `RUNNING`（数据库部分唯一索引），不同 Session 可并行。
+
+```powershell
+# 终端 A：内部 API，默认 127.0.0.1:38900
+python -m app.agent_service
+
+# 终端 B：后台分析 Runner，独立进程与租约
+python -m app.agent_service.runner
+```
+
+当前引擎为 `mock-deterministic`：只根据已采集证据生成带 `simulated: true` 的结构化摘要与证据引用，不调用模型、不推断根因、不产生命令草案，因此不能当作真实诊断。诊断图、LangGraph Checkpointer、真实模型、控制面 Dispatcher/Reconciler、`DIAGNOSING` 状态以及 Session/草案 UI 属于 PR5 剩余工作。内部接口可配置 `AGENT_SERVICE_INTERNAL_TOKEN`，未配置时仅用于本地开发。
 
 ### PR4：真实只读上下文采集
 

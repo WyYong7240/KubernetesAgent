@@ -4,9 +4,9 @@
 >
 > 设计基线：[self-healing-agent-design.md](self-healing-agent-design.md)
 >
-> 状态：PR1–PR4 已完成并验证；PR5–PR12 为待实施计划。PR 编号是项目交付序号，不是 GitHub Pull Request 编号。
+> 状态：PR1–PR4 已完成并验证；PR5 进行中（服务基础、内部协议与运行租约已交付）；PR6–PR12 为待实施计划。PR 编号是项目交付序号，不是 GitHub Pull Request 编号。
 
-交接入口：[Agent 交接说明](agent-handoff.md)。当前代码基线为本地 `dev` 的 `0266fce`（含 PR3 后的 Chat 页面优化），其上是 PR4 的待提交改动；验证记录见第 5.1 节。
+交接入口：[Agent 交接说明](agent-handoff.md)。当前本地 `dev` 已包含 PR5 的部分提交；PR4 验证记录见第 5.1 节，PR5 增量记录见第 6.1 节。
 
 2026-10-20 架构修订：上下文 Worker 只做故障上下文预填充与持久交接；诊断、规划与 Chat 由独立部署的 KubernetesAgent 服务提供，每张工单关联独立 Session。PR2 实现与验证记录见第 3.1 节；真实上下文预填充、Outbox 和独立 Agent Session/服务仍按 PR4/PR5 交付，不能将 PR1/PR2 验证视为已完成这些能力。
 
@@ -38,7 +38,7 @@ Phase 是设计中的能力阶段，一个 Phase 可以拆成多个 PR。以下�
 | PR2 | 上下文 Worker、租约与交接契约，已完成 | Phase 1 | PR1 | 两个 Worker 安全竞争，只读任务可恢复，固化独立 Agent 服务接口 |
 | PR3 | Chat UI 内的工单工作台，已完成 | Phase 1 | PR1；进度联调依赖 PR2 | 保留聊天，浏览工单、审计、触发、取消、重试，预留 Session 关联 |
 | PR4 | 只读上下文预填充与持久交接意图，已完成 | Phase 2 | PR2 | 真实 FaultContext 落库后释放租约，待分析请求可持久等待 |
-| PR5 | 独立 Agent 服务、工单 Session 与诊断草案 | Phase 2 / 3 | PR2 契约、PR3、PR4 | Chat/工单双入口，Session 异步诊断与命令草案，跨服务结果恢复 |
+| PR5 | 独立 Agent 服务、工单 Session 与诊断草案，进行中 | Phase 2 / 3 | PR2 契约、PR3、PR4 | Chat/工单双入口，Session 异步诊断与命令草案，跨服务结果恢复 |
 | PR6 | 结构化计划与命令策略 | Phase 3 | PR5 | 候选动作转为可审查的 CommandSpec，危险计划被拒绝 |
 | PR7 | 身份认证、权限与审计约束 | 跨阶段部署门槛 | PR3；与 PR4–PR6 可分别开发 | 人工操作绑定可信用户与权限 |
 | PR8 | 沙箱与真实集群 dry-run | Phase 4 | PR6、PR7 | 计划通过静态、沙箱和目标 API 校验 |
@@ -242,6 +242,32 @@ Chat 改版交付会话列表、新对话提问卡片、设置面板、正文复
 - 分别停止 Agent 服务和上下文 Worker：事件仍可接收、待交接输入保留，独立 Chat 不依赖 Worker；Agent 不可用时 UI 显示明确状态。取消/人工重试与迟到确认、结果竞争时，旧结果不生效。
 
 完成后达到里程碑 A。现有聊天入口兼容、独立服务部署、Session 持久化和工单交接均属于本 PR 的交付内容，不能沿用“聊天整合以后再做”的拆分；可在 PR5 内按服务基础、分析运行、交接/UI 分提交实施。
+
+### 6.1 PR5 增量记录（2026-10-21，进行中）
+
+已交付独立 Agent 服务基础：`app/agent_service/`（配置、内部协议 API、Session/Run 仓储、运行租约与 Runner、确定性 mock 引擎）、迁移 `20261021_0004`（`agent_sessions`、`agent_messages`、`analysis_runs`）。服务与分析 Runner 分进程启动：
+
+```powershell
+python -m app.agent_service          # 内部 API，默认 127.0.0.1:38900
+python -m app.agent_service.runner   # 后台分析 Runner（独立进程）
+```
+
+| 检查 | 结果 | 范围 |
+| --- | --- | --- |
+| 内部协议 | `POST /internal/v1/analysis-runs` 持久化 Session+Run 后返回 202；相同 Run/输入幂等复用，相同 Run/不同输入 409；GET/Cancel 幂等，未知 Run 404 | 复用 `app/agent_gateway/contracts.py` 模型与哈希 |
+| 数据绑定 | 每张工单唯一 Session；Run 绑定 `run_id + analysis_generation + attempt_count + context_version/hash + input_hash`；`analysis_generation >= 1` | 迁移把 PR4 的首轮 generation 从 0 修正为 1 |
+| 会话串行 | 部分唯一索引保证每 Session 同时只有一个 `RUNNING`；不同 Session 可并行，跨 Session 的 Runner 竞争由 SKIP LOCKED 处理 | 真实 PostgreSQL 8 项测试 |
+| 运行恢复 | 运行租约、截止时间、取消标记与有界回收；迟到 Runner 不能覆盖已回收的 Run | 真实 PostgreSQL |
+| 跨进程联调 | PR4 Outbox 的 `AnalysisRequest` 原样 POST 到 38900 → 202 `QUEUED` → Runner → `SUCCEEDED`，13 项证据引用、`simulated=true`、无命令草案 | 真实上下文（41 Pod）+ mock 引擎，未调用模型 |
+| 全量回归 | 104 passed（含真实 PostgreSQL）；3 个配置测试仍因本机沙箱 tmp 写盘被拒而 error | PR1–PR4 回归通过 |
+
+尚未完成（PR5 剩余）：
+
+- LangGraph 诊断/规划图与 PostgreSQL Checkpointer（当前环境未安装 `langgraph`/`langchain`，需先确认依赖与模型接入）。
+- 真实模型 provider 与结构化诊断/命令草案；当前 mock 引擎明确标记 `simulated` 且不产生草案。
+- 控制面 Dispatcher/Reconciler、`DIAGNOSING` 状态迁移与结果导入。
+- 工单详情关联 Session、进度与草案展示；普通 Chat 迁移到该服务并保持 `/api/chat` 兼容。
+- 取消/重试与迟到确认、结果竞争的端到端竞争测试。
 
 ## 7. PR6：结构化 CommandPlan 与本地策略控制
 
