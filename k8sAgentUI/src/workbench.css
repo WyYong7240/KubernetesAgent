@@ -1717,3 +1717,43 @@
   color: #52697f;
   font-size: 9px;
 }
+
+/* PR5: bound agent session history */
+.session-history {
+  border: 1px solid #e8eef2;
+  border-radius: 7px;
+  padding: 12px 14px;
+  margin-bottom: 18px;
+}
+.session-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.session-history-head button {
+  font-size: 10px;
+  padding: 5px 9px;
+  border: 1px solid #dfe7ec;
+  background: #fff;
+  border-radius: 5px;
+  color: #52697f;
+}
+.session-message {
+  border-top: 1px solid #f1f5f7;
+  padding: 10px 0;
+}
+.session-message header {
+  display: flex;
+  justify-content: space-between;
+  font-size: 9px;
+  color: #92a0ac;
+  margin-bottom: 6px;
+}
+.session-message p {
+  font-size: 10px;
+  line-height: 1.8;
+  color: #4c5f75;
+  white-space: pre-wrap;
+}

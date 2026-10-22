@@ -33,6 +33,9 @@ const tab = ref("overview");
 const autoRefresh = ref(true);
 const lastRefresh = ref(null);
 const notice = ref("");
+const sessionView = ref(null);
+const sessionLoading = ref(false);
+const sessionError = ref("");
 const noticeError = ref(false);
 const modal = ref(null);
 const reason = ref("");
@@ -116,6 +119,8 @@ function selectOrder(id, fromHash = false) {
   tab.value = "overview";
   detail.value = null;
   detailError.value = "";
+  sessionView.value = null;
+  sessionError.value = "";
   if (!fromHash) updateHash(id);
   if (id) loadDetail();
   else {
@@ -287,6 +292,23 @@ async function submitAction() {
     submitting.value = false;
   }
 }
+async function loadSession(force = false) {
+  const id = detail.value?.id;
+  const bound = handover.value?.agent_session_id;
+  if (!id || !bound) return;
+  if (sessionView.value && !force) return;
+  sessionLoading.value = true;
+  sessionError.value = "";
+  try {
+    const view = await controlRequest(`/work-orders/${id}/session`);
+    if (selectedId.value === id) sessionView.value = view;
+  } catch (error) {
+    if (selectedId.value === id) sessionError.value = error.message;
+  } finally {
+    sessionLoading.value = false;
+  }
+}
+
 async function copyId() {
   try {
     await navigator.clipboard.writeText(selectedId.value);
@@ -299,6 +321,15 @@ async function copyId() {
 }
 
 watch(statusFilter, filterChanged);
+watch(tab, (value) => {
+  if (value === "analysis") loadSession();
+});
+watch(
+  () => handover.value?.status,
+  (value, previous) => {
+    if (value && value !== previous) loadSession(true);
+  },
+);
 watch(
   () => props.active,
   (active) => {
@@ -975,6 +1006,69 @@ onUnmounted(() => {
                   <summary>原始诊断 JSON</summary>
                   <pre>{{ JSON.stringify(diagnosis, null, 2) }}</pre>
                 </details>
+                <h3 class="section-heading">
+                  会话历史<span>SESSION</span>
+                </h3>
+                <div class="session-history">
+                  <div class="session-history-head">
+                    <span class="context-meta mono">{{
+                      handover.agent_session_id
+                    }}</span>
+                    <button
+                      type="button"
+                      :disabled="sessionLoading"
+                      @click="loadSession(true)"
+                    >
+                      {{ sessionLoading ? "加载中…" : "刷新会话" }}
+                    </button>
+                  </div>
+                  <p v-if="sessionError" class="context-missing">
+                    {{ sessionError }}
+                  </p>
+                  <p v-else-if="!sessionView" class="context-note">
+                    点击“刷新会话”从 Agent 服务读取该 Session 的消息与
+                    Run 历史。
+                  </p>
+                  <template v-else>
+                    <table class="evidence-table">
+                      <thead>
+                        <tr>
+                          <th>Run</th>
+                          <th>状态</th>
+                          <th>上下文版本</th>
+                          <th>结果版本</th>
+                          <th>结束时间</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr v-for="run in sessionView.runs" :key="run.run_id">
+                          <td class="mono">{{ shortId(run.run_id) }}</td>
+                          <td>{{ run.status }}</td>
+                          <td>v{{ run.context_version }}</td>
+                          <td>{{ run.result_version ?? "-" }}</td>
+                          <td>{{ formatTime(run.finished_at) }}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                    <article
+                      v-for="message in sessionView.messages"
+                      :key="message.sequence"
+                      class="session-message"
+                    >
+                      <header>
+                        <span class="source-tag">{{ message.role }}</span
+                        ><time>{{ formatTime(message.created_at) }}</time>
+                      </header>
+                      <p>{{ message.content }}</p>
+                    </article>
+                    <p
+                      v-if="!sessionView.messages.length"
+                      class="context-note"
+                    >
+                      该会话还没有消息。
+                    </p>
+                  </template>
+                </div>
               </template>
             </template>
             <template v-else-if="tab === 'events'">
