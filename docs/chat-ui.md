@@ -6,7 +6,7 @@
 
 保留 `/api/chat` 请求中的 `message`、`thread_id` 和响应中的 `reply`；PR5 已在独立 Agent 服务提供同形接口并完成真实模型验证（chat Session 按 thread_id 持久化、历史有界、未配置模型返回 503），但本页面仍默认连接旧 `k8sAgent.py`。
 
-切换影响：新服务目前是“模型 + 持久历史”，**尚无旧 Chat 的多智能体路由、Kubernetes MCP 工具调用与 Chroma/RAG 检索**；直接切换会丢失这些能力。建议先对齐只读 MCP 工具与知识库，再通过 `CHAT_API_TARGET` 切换，并保留回滚到 38888 的开关。继续读取原有 `k8s_agent_chat_history`、`k8s_agent_presets`、`k8s_agent_users` 本地存储键；操作人仍是消息和导出报告的本地标记。工单/Chat 切换继续保留已挂载组件和草稿。
+切换状态：工作台已默认把 `/api/chat` 代理到 `127.0.0.1:38900`。新服务已接入远程 Kubernetes MCP 与 Prometheus 的只读工具（列出/读取资源、Pod 日志、事件、`top`、固定指标；Secret 与越权 namespace 被拒），并保留 chat Session 与有界历史；**Chroma/RAG 知识库尚未接入**，旧项目的多智能体 Supervisor 路由也不再使用。左侧会话列表仍读浏览器 localStorage，后端历史可通过 `/internal/v1/sessions/{id}` 读取，UI 尚未改造。如需回滚，将 `CHAT_API_TARGET` 改回 `http://127.0.0.1:38888` 即可。继续读取原有 `k8s_agent_chat_history`、`k8s_agent_presets`、`k8s_agent_users` 本地存储键；操作人仍是消息和导出报告的本地标记。工单/Chat 切换继续保留已挂载组件和草稿。
 
 消息正文支持复制、Markdown 表格、引用与代码高亮；模型输出继续经过 DOMPurify 净化。Enter 发送、Shift+Enter 换行，IME 组合输入期间的 Enter 不发送。设置与手机会话面板使用原生模态对话框，支持 Escape 关闭和焦点约束。Markdown 导出沿用报告内容；PDF 沿用浏览器打印入口，并补充长文打印时的页面高度与溢出样式。
 

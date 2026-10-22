@@ -154,7 +154,7 @@ python -m app.agent_service.runner
 
 - 图结构为 `evidence → diagnose → plan → finalize`，模型只能填写严格 schema；任何非只读 kubectl 草案都会在落库前被拒绝。结构化输出失败只修复一次（`model_output_invalid`），超时记 `model_timeout`，引用不存在证据记 `invalid_evidence`；结果记录 `model` 与 `prompt_version`。
 - Checkpointer 使用 `langgraph-checkpoint-postgres`（psycopg），默认由 `DATABASE_URL` 推导出 `postgresql://` DSN，首次运行自动创建 `checkpoint*` 表；Windows 下 Runner 会自动切换到 `SelectorEventLoop`（psycopg async 不支持 Proactor）。
-- 兼容旧 Chat 的 `POST /api/chat`（`{message, thread_id} → {reply}`）：chat Session 按 `thread_id` 唯一、消息持久化且历史有界；未配置模型时返回 `503`，不返回伪造回复。工作台目前仍默认指向旧 `python k8sAgent.py`（38888），切换到该服务需同时对齐旧 Chat 的 MCP/RAG 能力。
+- 兼容旧 Chat 的 `POST /api/chat`（`{message, thread_id} → {reply}`）：chat Session 按 `thread_id` 唯一、消息持久化且历史有界；未配置模型时返回 `503`。**工作台已默认切换到该服务（38900）**。
 - `recorded` 模型是确定性替身：结果标记 `simulated`、不产生命令草案，只能验证链路；配置 `AGENT_MODEL_NAME` / `AGENT_MODEL_BASE_URL` / `AGENT_MODEL_API_KEY`（或 `DEEPSEEK_*`）后设 `AGENT_SERVICE_MODEL=openai` 走真实模型。已用 DeepSeek `deepseek-flash` 验证：单次诊断约 11 秒、生成只读草案，工单真实端到端约 21 秒到达 `DIAGNOSED`。DeepSeek 不支持 `json_schema`，实现使用 JSON 模式并在提示词中注入 schema；模型客户端显式构造 httpx，规避本机 `NO_PROXY` 中 `[::1]` 造成的解析失败。
 
 控制面 `python -m app.agent_gateway.dispatch` 负责两件事：按短租约领取 Outbox 并 HTTP 提交（成功则工单 `CONTEXT_READY → DIAGNOSING`），以及轮询结果、校验 `run_id/input_hash/context_hash/analysis_generation/context_version` 绑定后导入（成功则 `DIAGNOSING → DIAGNOSED`）。可重试错误按指数退避，永久错误把 Outbox 与工单同时置为失败；业务取消会把已提交的 Run 标记为取消并由 Dispatcher 补发取消请求。
@@ -163,7 +163,7 @@ python -m app.agent_service.runner
 
 服务还提供有界的 `GET /internal/v1/sessions/{id}`（消息与 Run 历史），控制面通过 `GET /api/v1/work-orders/{id}/session` 代理给工作台展示，不跨服务读表。容量上限：`AGENT_SERVICE_MAX_CONCURRENT_RUNS` 控制同时运行的 Run，`AGENT_SERVICE_MAX_QUEUED_RUNS` 超限时返回 `429`（幂等重放不受限），`AGENT_SERVICE_MAX_RUN_SECONDS` 到时会以 `run_timeout` 结束。
 
-当前引擎为 `mock-deterministic`：只根据已采集证据生成带 `simulated: true` 的结构化摘要与证据引用，不调用模型、不推断根因、不产生命令草案，因此不能当作真实诊断。LangGraph 诊断图与 Checkpointer、真实模型、普通 Chat 迁移属于 PR5 剩余工作（当前环境无法安装 `langgraph`/`langchain`）。内部接口可配置 `AGENT_SERVICE_INTERNAL_TOKEN`，未配置时仅用于本地开发。
+诊断引擎为 LangGraph 图 + PostgreSQL Checkpointer；默认使用 DeepSeek 真实模型（也可切回 `recorded` 确定性替身）。Chat 已接入远程只读 Kubernetes MCP 与 Prometheus：工具包括列出 Pod/资源、读取单个资源（Secret 被排除）、Pod 日志、事件、`top` 与固定指标查询，namespace 白名单与 PR4 一致；RAG 知识库尚未接入。旧的本地 stdio MCP Chat（`k8sAgent.py`，38888）仅保留参考，不再作为工作台预览目标。
 
 ### PR4：真实只读上下文采集
 
@@ -206,7 +206,7 @@ Chat 页面沿用工作台的配色，提供会话列表、提问引导、可编
 # 终端 1：按前文准备数据库后启动真实工单 API
 python -m uvicorn app.main:app --host 127.0.0.1 --port 38889
 
-# 终端 2：需要普通 Chat 时启动原 Agent（需要已有模型/MCP 配置）
+# 终端 2（可选，旧 Demo，仅参考）：旧本地 MCP Chat；工作台默认已不再使用
 python k8sAgent.py
 
 # 终端 3：启动工作台
@@ -215,7 +215,7 @@ npm ci
 npm run dev
 ```
 
-打开 `http://127.0.0.1:5173`。开发代理默认将工单请求转至 `38889`，Chat 转至 `38888`；两者可独立启动，Chat 不可用不会阻止工单浏览。配置示例见 `k8sAgentUI/.env.example`，需要覆盖时新建 `.env.local`，不覆盖根目录已有 `.env`。端口冲突时以 Vite 实际输出为准。
+打开 `http://127.0.0.1:5173`。开发代理默认将工单请求转至 `38889`，Chat 转至 `38900`（独立 Agent 服务）；两者可独立启动，Chat 不可用不会阻止工单浏览。配置示例见 `k8sAgentUI/.env.example`，需要覆盖时新建 `.env.local`，不覆盖根目录已有 `.env`。端口冲突时以 Vite 实际输出为准。
 
 前端构建使用 `npm run build`。产物在 `k8sAgentUI/dist`，部署时需要配置 `/api/v1`、`/api/chat` 反向代理，或使用两个 `VITE_*_API_BASE`；`vite preview` 不提供开发 API 代理。直接跨域时控制面需要明确配置 `CORS_ORIGINS`。
 

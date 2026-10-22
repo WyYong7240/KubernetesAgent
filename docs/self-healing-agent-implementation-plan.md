@@ -286,11 +286,12 @@ python -m app.agent_gateway.dispatch # Outbox Dispatcher + Reconciler
 | 真实模型草案 | 同一快照生成 5 条只读 kubectl 草案（rollout status/describe/get/logs/endpoints），均通过只读白名单 | 真实 API 调用 |
 | 真实 Chat | `openai:deepseek-flash` 正常回答，`/api/chat` 协议与旧入口一致 | 真实 API 调用 |
 | 真实端到端 | generation 3：Dispatcher → LangGraph(openai:deepseek-flash) → Reconciler，`DIAGNOSED`、`CONFIRMED`、20.6s、4 条假设、5 条草案、13 项证据、`simulated=false` | 真实服务 + 真实模型 |
-| 全量回归 | 167 passed（含真实 PostgreSQL），无跳过/失败 | PR1–PR4 回归通过 |
+| Chat 工具对齐 | 新 Chat 接入远程 MCP（7 个只读工具）与 Prometheus 固定指标；namespace 白名单与 PR4 一致，Secret 拒绝；真实集群验证：Deployment 表 4.2s、`kube-system` 被 `namespace_not_allowed` 拒绝 | 真实模型 + 真实 MCP |
+| 全量回归 | 180 passed（含真实 PostgreSQL），无跳过/失败 | PR1–PR4 回归通过 |
 
 尚未完成（PR5 剩余）：
 
-- Chat UI 切换到该服务，并把旧 Chat 的 MCP/RAG 能力对齐；`/api/chat` 已兼容并经真实模型验证，但工作台仍默认指向旧 `k8sAgent.py`（38888）。
+- 旧 Chat 的 RAG/知识库能力接入新 Chat（远程 MCP 已对齐；旧 `k8sAgent.py` 仅保留参考）。
 - 更多并发组合（取消与导入同时发生）与真实模型输出的持续质量观察。
 
 ## 7. PR6：结构化 CommandPlan 与本地策略控制

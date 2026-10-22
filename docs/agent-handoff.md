@@ -55,7 +55,7 @@ DAGGER 根因事件 → 工单 API / PostgreSQL
 | PR3 | 已完成 | Chat/工单导航、分页筛选、详情/事件/审计、带原因的人工操作、轮询及异常/窄屏交互 |
 | Chat 改版 | 已完成 | 统一视觉、会话列表/设置、提问卡片、复制/导出、代码高亮、输入交互和旧存储兼容 |
 | PR4 | 已完成 | 真实只读 MCP/Prometheus 采集、namespace/工具准入、FaultContext 与证据、原子提交 Outbox、Worker 真实处理器、详情展示 |
-| PR5 | 进行中 | 已交付：独立服务入口、内部 202/409/404/取消协议、Session/消息/Run 持久化、每 Session 串行运行租约、可回收 Runner、mock 确定性引擎、Outbox Dispatcher/Reconciler、`DIAGNOSING` 迁移与结果导入、显式重新分析（新 generation/Run、旧结果保留）、分析结果页签、全局并发/排队上限、Session 读取接口与工单 Session 历史展示、LangGraph 诊断图与 PostgreSQL Checkpointer、真实模型（DeepSeek `deepseek-flash`，JSON 模式）诊断/草案/Chat、`/api/chat` 兼容层（chat Session/消息/有界历史，无模型时 503）；未交付：Chat UI 切换与旧 MCP/RAG 对齐 |
+| PR5 | 进行中 | 已交付：独立服务入口、内部 202/409/404/取消协议、Session/消息/Run 持久化、每 Session 串行运行租约、可回收 Runner、mock 确定性引擎、Outbox Dispatcher/Reconciler、`DIAGNOSING` 迁移与结果导入、显式重新分析（新 generation/Run、旧结果保留）、分析结果页签、全局并发/排队上限、Session 读取接口与工单 Session 历史展示、LangGraph 诊断图与 PostgreSQL Checkpointer、真实模型（DeepSeek `deepseek-flash`，JSON 模式）诊断/草案/Chat、`/api/chat` 兼容层（chat Session/消息/有界历史，无模型时 503）、远程 MCP/Prometheus 只读工具（7 个，namespace 白名单，Secret 拒绝），Vite 已默认使用该服务；未交付：RAG/知识库对齐 |
 | PR6–PR12 | 待实施 | 命令策略、认证、沙箱/dry-run、审批、受控执行、效果验证/补偿和灰度 |
 
 当前真实工单的可演示路径：
@@ -107,6 +107,7 @@ CONTEXT_READY → Dispatcher 提交 → DIAGNOSING → Agent Runner（mock）→
 | `eae6b1b` | PR5 Chat 兼容层（thread Session、历史、503） |
 | `9386ab1` | PR5 Chat 持久化与并发测试 |
 | `0b31229` | PR5 JSON 模式结构化输出与代理安全的模型客户端 |
+| `cfdcfee` | PR5 Chat 接入远程 MCP/Prometheus 只读工具并切换前端默认 |
 
 | 路径 | 接手时关注点 |
 | --- | --- |
@@ -124,7 +125,7 @@ CONTEXT_READY → Dispatcher 提交 → DIAGNOSING → Agent Runner（mock）→
 | [app/db/models.py](../app/db/models.py)、[alembic/versions](../alembic/versions) | 现有表与迁移；新增功能需增量迁移，保留旧数据 |
 | [k8sAgentUI/src](../k8sAgentUI/src) | `App.vue` 保持 Chat/工单组件挂载；`WorkOrders.vue` 增加上下文页签与交接状态 |
 | [tests](../tests) | API、真实 PostgreSQL 队列竞争/恢复、迁移、网关契约与 PR4 采集测试 |
-| [k8sAgent.py](../k8sAgent.py)、[local_mcp_server.py](../local_mcp_server.py) | 旧 Chat Demo；PR5 需拆分复用其中的 RAG 与 MCP 能力 |
+| [k8sAgent.py](../k8sAgent.py)、[local_mcp_server.py](../local_mcp_server.py) | 旧 Chat Demo，仅保留参考；新 Chat 已改用远程 MCP + Prometheus，RAG 待接入 |
 
 旧 Chat 当前使用 `MemorySaver` 和本地 stdio MCP；启动代码仍会用 `npx ...@latest` 拉起 Kubernetes MCP。本地 MCP 把 Kubernetes 客户端初始化与 Chroma/RAG 放在同一进程，知识检索会受 kubeconfig 初始化影响。它们不是新架构已经完成的只读远程适配层，不能原样导入 Worker。Chat 服务的内存上下文和 UI 的 localStorage 历史都不等于 PR5 的数据库 Session/Checkpoint。
 
@@ -142,7 +143,7 @@ python -m app.agent_service
 python -m app.agent_service.runner
 python -m app.agent_gateway.dispatch
 
-# 另一个终端；旧 Chat 需要已有模型/MCP 依赖与配置，启动会初始化外部能力
+# 另一个终端（可选，仅旧 Demo 参考；工作台默认已不使用）
 python k8sAgent.py
 
 # 第三个终端
@@ -151,7 +152,7 @@ npm ci
 npm run dev
 ```
 
-- UI 默认 `5173`，工单 API `38889`，旧 Chat `38888`，Agent 服务 `38900`。端口不是常驻服务保证，先检查是否已有进程；需要时按 README 启动，不依赖上一位 Agent 留下的后台进程。
+- UI 默认 `5173`，工单 API `38889`，Agent 服务（含 Chat）`38900`；旧 Chat `38888` 仅保留参考。端口不是常驻服务保证，先检查是否已有进程；需要时按 README 启动，不依赖上一位 Agent 留下的后台进程。
 - FastAPI/Alembic 读取根目录 `.env`，进程环境变量优先；不要用模板覆盖已有 `.env`，不要把凭据写入交接文档或提交。
 - [根配置模板](../.env.example) 提供 `DATABASE_URL`、`APP_ENV`、`DAGGER_WEBHOOK_SECRET`、`CORS_ORIGINS`、`WORKER_*`、PR4 的 `CONTEXT_*` 与 PR5 的 `AGENT_SERVICE_*`。
 - [前端模板](../k8sAgentUI/.env.example) 提供 `CONTROL_API_TARGET`、`CHAT_API_TARGET`、`VITE_CONTROL_API_BASE`、`VITE_CHAT_API_BASE`；通常通过开发代理或部署反向代理访问服务。
@@ -168,7 +169,7 @@ npm run dev
 | 2026-10-21 Chat 改版 | 前端构建、桌面/手机/默认窗口、消息/配置/草稿/导出、HTML 净化及 Enter/IME 检查通过；同样未调用真实模型/MCP，未实际保存 PDF |
 | 2026-10-21 文档同步 | 核对代码入口、Git 基线、迁移文件与文档链接；未重新执行上述代码验收 |
 | 2026-10-21 PR4 | 真实 MCP/Prometheus 只读联调通过；事件→`CONTEXT_READY` 端到端成功（context v1 complete、41 Pod、6 组指标、121 点）；真实 PostgreSQL 9 项 PR4 测试通过；全量 89 passed；前端构建通过（JS 340.61 kB） |
-| 2026-10-21 PR5（进行中） | 内部协议与运行租约；Outbox → Dispatcher → 38900 → Runner → Reconciler 跨进程联调：`DIAGNOSED`、Outbox `CONFIRMED`、13 项证据引用；显式重新分析第二轮（generation 2）→ 再次 `DIAGNOSED`，旧结果保留；真实 PostgreSQL 28 项 PR5 测试（含 2 项崩溃窗口）；全量 144 passed；headless Chrome 浏览器验收与真实服务取消演练通过；LangGraph(recorded) + Checkpointer 真实图端到端 `DIAGNOSED`；模型输出有界修复、证据引用校验与 `prompt_version` 记录；Chat `/api/chat` 兼容层与并发串行测试通过；真实模型验收通过（诊断 11.4s、5 条只读草案、真实端到端 generation 3 在 20.6s 内 `DIAGNOSED`）；全量 167 passed |
+| 2026-10-21 PR5（进行中） | 内部协议与运行租约；Outbox → Dispatcher → 38900 → Runner → Reconciler 跨进程联调：`DIAGNOSED`、Outbox `CONFIRMED`、13 项证据引用；显式重新分析第二轮（generation 2）→ 再次 `DIAGNOSED`，旧结果保留；真实 PostgreSQL 28 项 PR5 测试（含 2 项崩溃窗口）；全量 144 passed；headless Chrome 浏览器验收与真实服务取消演练通过；LangGraph(recorded) + Checkpointer 真实图端到端 `DIAGNOSED`；模型输出有界修复、证据引用校验与 `prompt_version` 记录；Chat `/api/chat` 兼容层与并发串行测试通过；真实模型验收通过（诊断 11.4s、5 条只读草案、真实端到端 generation 3 在 20.6s 内 `DIAGNOSED`）；Chat 接入远程 MCP（Deployment 表 4.2s）并拒绝越权 namespace；全量 180 passed |
 
 常用复验命令：
 

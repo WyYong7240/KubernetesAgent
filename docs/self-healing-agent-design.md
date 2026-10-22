@@ -233,7 +233,7 @@ app/
 - Session 是对话与分析历史容器；`AnalysisRun` 是一次明确输入下的后台诊断/规划运行。人工重试仍使用原工单 Session，但创建新的 `run_id`，绑定当次 `attempt_count`、上下文版本/哈希与控制面分析代次。自动传输重试不创建新 Run。
 - 每个 Run 使用独立 Checkpoint 标识，例如 `session_id + run_id`，恢复同一 Run 复用该标识。旧轮次的消息和结果保留为历史，本轮模型输入只包含显式选择并标明来源的历史，不能自动把旧结论当作本轮证据。
 - 首期同一工单 Session 的有效分析 Run 串行执行；数据库运行租约、代次与条件提交约束跨进程竞争，不能只依赖进程内锁。不同 Session 可并发；服务已实现总并发（`max_concurrent_runs`）、排队长度（`max_queued_runs`）和单次时长（`max_run_seconds`）上限，工具调用次数上限随真实模型接入补齐，交互 Chat 与后台工单的独立容量分配留待 Chat 迁移。
-- `GET /internal/v1/sessions/{id}` 提供有界消息与 Run 历史，控制面以 `/api/v1/work-orders/{id}/session` 代理，避免跨服务读表；UI 可从工单进入关联 Session，查看上下文摘要、消息、运行状态、诊断和命令草案，不展示模型内部思维链。经权限校验后可补充信息并显式发起新一轮分析；有后台 Run 时先等待或取消，不并发修改同一 Session。
+- `GET /internal/v1/sessions/{id}` 提供有界消息与 Run 历史，控制面以 `/api/v1/work-orders/{id}/session` 代理，避免跨服务读表；UI 可从工单进入关联 Session，查看上下文摘要、消息、运行状态、诊断和命令草案，不展示模型内部思维链。Chat 已改为独立服务内的有界工具循环，使用与 PR4 相同的远程 MCP/Prometheus 准入规则（Secret 与越权 namespace 拒绝）；RAG 知识库接入仍待后续。经权限校验后可补充信息并显式发起新一轮分析；有后台 Run 时先等待或取消，不并发修改同一 Session。
 - 追问与重新分析不直接推进工单执行。新上下文或计划生成新版本；已审批计划保持不可变，发生变更时按审批规则重新校验。`DIAGNOSED` 工单已可通过显式重新分析操作进入 `CONTEXT_READY`：绑定选定或最新的不可变上下文，`analysis_generation` 加一并创建新 Run/Outbox，接收确认后进入 `DIAGNOSING`；旧结果保留为历史。其他业务阶段首期仅允许查看、追问说明。新一轮启动时原草案保留为历史并失去当前候选资格。首期重新采集只通过 `FAILED / ESCALATED` 的人工重试入口进行，其他阶段不提供隐式重新采集，不能由聊天消息放宽状态转换。
 
 ### 5.3 异步服务协议与结果交接
