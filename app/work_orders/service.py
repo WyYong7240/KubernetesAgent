@@ -235,8 +235,13 @@ class WorkOrderService:
             if target is WorkOrderStatus.CANCELED:
                 self.clear_context_lease(work_order)
                 work_order.next_run_at = None
-                # A handover intent that was never dispatched must not reach the Agent service.
-                await self._invalidate_pending_requests(work_order.id, code="work_order_canceled")
+                # A handover intent that was never dispatched must not reach the Agent service,
+                # and an accepted run must be canceled best-effort by the dispatcher.
+                await self._invalidate_pending_requests(
+                    work_order.id,
+                    code="work_order_canceled",
+                    statuses=(AnalysisRequestStatus.PENDING, AnalysisRequestStatus.SUBMITTED),
+                )
             await self.session.flush()
         return work_order
 
@@ -278,19 +283,27 @@ class WorkOrderService:
                 work_order.last_error_code = None
                 # Old handover bindings belong to the previous round and must not be dispatched.
                 await self._invalidate_pending_requests(
-                    work_order.id, code="superseded_by_retry", superseded=True
+                    work_order.id,
+                    code="superseded_by_retry",
+                    superseded=True,
+                    statuses=(AnalysisRequestStatus.PENDING, AnalysisRequestStatus.SUBMITTED),
                 )
             await self.session.flush()
         return work_order
 
     async def _invalidate_pending_requests(
-        self, work_order_id: UUID, *, code: str, superseded: bool = False
+        self,
+        work_order_id: UUID,
+        *,
+        code: str,
+        superseded: bool = False,
+        statuses: tuple[AnalysisRequestStatus, ...] = (AnalysisRequestStatus.PENDING,),
     ) -> None:
         await self.session.execute(
             update(AgentAnalysisRequest)
             .where(
                 AgentAnalysisRequest.work_order_id == work_order_id,
-                AgentAnalysisRequest.status == AnalysisRequestStatus.PENDING,
+                AgentAnalysisRequest.status.in_(statuses),
             )
             .values(
                 status=(
@@ -299,6 +312,7 @@ class WorkOrderService:
                 last_error_code=code,
                 lease_owner=None,
                 lease_expires_at=None,
+                next_attempt_at=None,
             )
         )
 

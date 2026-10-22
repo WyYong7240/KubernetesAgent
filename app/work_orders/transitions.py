@@ -28,7 +28,15 @@ ALLOWED_TRANSITIONS: dict[WorkOrderStatus, frozenset[WorkOrderStatus]] = {
         }
     ),
     WorkOrderStatus.CONTEXT_READY: frozenset(
-        {WorkOrderStatus.DIAGNOSED, WorkOrderStatus.FAILED, WorkOrderStatus.CANCELED}
+        {WorkOrderStatus.DIAGNOSING, WorkOrderStatus.FAILED, WorkOrderStatus.CANCELED}
+    ),
+    WorkOrderStatus.DIAGNOSING: frozenset(
+        {
+            WorkOrderStatus.DIAGNOSED,
+            WorkOrderStatus.FAILED,
+            WorkOrderStatus.ESCALATED,
+            WorkOrderStatus.CANCELED,
+        }
     ),
     WorkOrderStatus.DIAGNOSED: frozenset(
         {WorkOrderStatus.PLAN_READY, WorkOrderStatus.FAILED, WorkOrderStatus.CANCELED}

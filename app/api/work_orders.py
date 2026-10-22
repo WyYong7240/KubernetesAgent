@@ -129,6 +129,9 @@ def analysis_request_response(work_order: WorkOrder) -> AnalysisRequestResponse 
         dispatch_attempts=request.dispatch_attempts,
         last_error_code=request.last_error_code,
         agent_session_id=request.agent_session_id,
+        result=request.result,
+        result_version=request.result_version,
+        imported_at=request.imported_at,
         created_at=request.created_at,
     )
 

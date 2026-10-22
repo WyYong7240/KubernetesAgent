@@ -186,6 +186,9 @@ class AnalysisRequestResponse(BaseModel):
     dispatch_attempts: int
     last_error_code: str | None
     agent_session_id: str | None
+    result: dict[str, Any] | None = None
+    result_version: int | None = None
+    imported_at: datetime | None = None
     created_at: datetime
 
 
