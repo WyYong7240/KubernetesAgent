@@ -1,0 +1,180 @@
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime
+import logging
+
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.agent_gateway.contracts import AnalysisRequest
+from app.agent_service.config import AgentServiceSettings
+from app.agent_service.engine import DiagnosisEngine, MockDiagnosisEngine
+from app.agent_service.service import (
+    RunClaim,
+    claim_next_run,
+    complete_run,
+    recover_expired_runs,
+)
+
+
+logger = logging.getLogger(__name__)
+
+
+class AnalysisRunner:
+    """Single-purpose background runner: lease a run, execute the engine, persist atomically.
+
+    The engine runs outside any database transaction. Results are committed only while
+    the same owner still holds a RUNNING lease, so a recovered or canceled run can never
+    be overwritten by a late runner.
+    """
+
+    def __init__(
+        self,
+        sessions: async_sessionmaker[AsyncSession],
+        *,
+        owner: str,
+        settings: AgentServiceSettings,
+        engine: DiagnosisEngine | None = None,
+    ):
+        if not owner or len(owner) > 128:
+            raise ValueError("owner must contain 1-128 characters")
+        self.sessions = sessions
+        self.owner = owner
+        self.settings = settings
+        self.engine = engine or MockDiagnosisEngine()
+
+    @staticmethod
+    async def _now(session: AsyncSession) -> datetime:
+        if session.get_bind().dialect.name == "postgresql":
+            return await session.scalar(select(func.clock_timestamp()))
+        return datetime.now(UTC)
+
+    async def recover(self) -> int:
+        async with self.sessions.begin() as session:
+            now = await self._now(session)
+            return await recover_expired_runs(session, now=now, max_attempts=self.settings.max_attempts)
+
+    async def claim(self) -> RunClaim | None:
+        try:
+            async with self.sessions.begin() as session:
+                now = await self._now(session)
+                return await claim_next_run(
+                    session, owner=self.owner, settings=self.settings, now=now
+                )
+        except IntegrityError:
+            # Another runner took the session's only execution slot at the same moment.
+            logger.info("session already running elsewhere; will retry on the next poll")
+            return None
+
+    async def _complete(
+        self, claim: RunClaim, *, result, error_code: str | None = None
+    ) -> None:
+        async with self.sessions.begin() as session:
+            committed = await complete_run(
+                session, claim, owner=self.owner, result=result, error_code=error_code
+            )
+        if not committed:
+            logger.info("Lease lost before completion: run=%s", claim.run_id)
+
+    async def run_once(self) -> bool:
+        await self.recover()
+        claim = await self.claim()
+        if claim is None:
+            return False
+        try:
+            request = AnalysisRequest.model_validate(claim.input_request)
+        except Exception:
+            await self._complete(claim, result=None, error_code="invalid_input")
+            return True
+        try:
+            result = await asyncio.wait_for(
+                self.engine.run(request), timeout=self.settings.max_run_seconds
+            )
+        except TimeoutError:
+            await self._complete(claim, result=None, error_code="run_timeout")
+            return True
+        except Exception as error:  # noqa: BLE001 - never persist driver/model text
+            logger.warning("Engine failed: run=%s type=%s", claim.run_id, type(error).__name__)
+            await self._complete(claim, result=None, error_code="engine_failed")
+            return True
+        if datetime.now(UTC) > claim.deadline_at:
+            await self._complete(claim, result=None, error_code="run_timeout")
+            return True
+        await self._complete(claim, result=result)
+        return True
+
+    async def run(self, stop: asyncio.Event) -> None:
+        while not stop.is_set():
+            try:
+                processed = await self.run_once()
+            except Exception as error:  # noqa: BLE001 - keep the loop alive, log only the type
+                logger.warning("Runner iteration failed: type=%s", type(error).__name__)
+                processed = False
+            if not processed:
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=self.settings.poll_seconds)
+                except TimeoutError:
+                    pass
+
+
+async def _run_service() -> None:
+    import json
+    import os
+    import signal
+    from uuid import uuid4
+
+    from app.db.session import create_session_factory
+
+    settings = AgentServiceSettings.from_environment()
+    if not settings.database_url:
+        raise ValueError("DATABASE_URL or AGENT_DATABASE_URL is required for the analysis runner")
+    engine, sessions = create_session_factory(settings.database_url)
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    previous = {}
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        previous[sig] = signal.getsignal(sig)
+        signal.signal(sig, lambda *_: loop.call_soon_threadsafe(stop.set))
+    try:
+        runner = AnalysisRunner(
+            sessions,
+            owner=f"agent-runner-{os.getpid()}-{uuid4().hex[:8]}",
+            settings=settings,
+        )
+        print(
+            json.dumps(
+                {
+                    "mode": "analysis-runner",
+                    "engine": runner.engine.name,
+                    "max_run_seconds": settings.max_run_seconds,
+                    "max_attempts": settings.max_attempts,
+                }
+            ),
+            flush=True,
+        )
+        await runner.run(stop)
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        await engine.dispose()
+
+
+def main() -> None:
+    import argparse
+    import logging
+
+    parser = argparse.ArgumentParser(description="Run the KubernetesAgent analysis runner")
+    parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
+    try:
+        asyncio.run(_run_service())
+    except (ValueError, RuntimeError) as error:
+        parser.exit(2, f"Agent runner configuration error: {type(error).__name__}\n")
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

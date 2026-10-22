@@ -1,0 +1,270 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
+
+from app.agent_gateway.contracts import (
+    AnalysisConflictError,
+    AnalysisReceipt,
+    AnalysisRequest,
+    AnalysisResult,
+    AnalysisRunNotFoundError,
+    AnalysisSnapshot,
+    AnalysisState,
+    RunBinding,
+)
+from app.agent_service.config import AgentServiceSettings
+from app.db.models import AgentMessage, AgentSession, AnalysisRun
+from app.models.enums import AgentMessageRole, AgentSessionType, AnalysisRunStatus
+
+TERMINAL_STATES = frozenset(
+    {AnalysisRunStatus.SUCCEEDED, AnalysisRunStatus.FAILED, AnalysisRunStatus.CANCELED}
+)
+
+
+@dataclass(frozen=True, slots=True)
+class RunClaim:
+    run_id: UUID
+    session_id: UUID
+    settings: AgentServiceSettings
+    input_request: dict[str, Any]
+    attempts: int
+    deadline_at: datetime
+
+
+def binding_of(run: AnalysisRun) -> RunBinding:
+    return RunBinding(
+        work_order_id=run.work_order_id,
+        run_id=run.id,
+        attempt_count=run.attempt_count,
+        analysis_generation=run.analysis_generation,
+        context_version=run.context_version,
+        context_hash=run.context_hash,
+        input_hash=run.input_hash,
+    )
+
+
+def receipt_of(run: AnalysisRun, session: AgentSession) -> AnalysisReceipt:
+    return AnalysisReceipt(
+        session_id=session.id,
+        binding=binding_of(run),
+        state=AnalysisState(run.status.value),
+    )
+
+
+def snapshot_of(run: AnalysisRun) -> AnalysisSnapshot:
+    result = AnalysisResult.model_validate(run.result) if run.result is not None else None
+    return AnalysisSnapshot(
+        session_id=run.session_id,
+        binding=binding_of(run),
+        state=AnalysisState(run.status.value),
+        result=result,
+        error_code=run.error_code,
+    )
+
+
+async def submit_run(session: AsyncSession, request: AnalysisRequest) -> tuple[AnalysisRun, AgentSession]:
+    """Idempotent durable accept: same run/input returns the existing Session and Run."""
+    existing = await session.get(AnalysisRun, request.run_id)
+    if existing is not None:
+        if existing.input_hash != request.input_hash:
+            raise AnalysisConflictError("Same run_id was submitted with different canonical input")
+        agent_session = await session.get(AgentSession, existing.session_id)
+        assert agent_session is not None
+        return existing, agent_session
+
+    agent_session = await session.scalar(
+        select(AgentSession).where(AgentSession.work_order_id == request.work_order_id)
+    )
+    if agent_session is None:
+        agent_session = AgentSession(
+            session_type=AgentSessionType.WORK_ORDER,
+            work_order_id=request.work_order_id,
+            title=f"工单 {str(request.work_order_id)[:8]}",
+        )
+        session.add(agent_session)
+        await session.flush()
+
+    run = AnalysisRun(
+        id=request.run_id,
+        session_id=agent_session.id,
+        work_order_id=request.work_order_id,
+        status=AnalysisRunStatus.QUEUED,
+        attempt_count=request.attempt_count,
+        analysis_generation=request.analysis_generation,
+        context_version=request.context_version,
+        context_hash=request.context_hash,
+        input_hash=request.input_hash,
+        input_request=request.model_dump(mode="json"),
+    )
+    session.add(run)
+    await session.flush()
+    return run, agent_session
+
+
+async def get_run(session: AsyncSession, run_id: UUID, *, for_update: bool = False) -> AnalysisRun:
+    statement = select(AnalysisRun).where(AnalysisRun.id == run_id)
+    if for_update:
+        statement = statement.with_for_update()
+    run = await session.scalar(statement)
+    if run is None:
+        raise AnalysisRunNotFoundError(str(run_id))
+    return run
+
+
+async def cancel_run(session: AsyncSession, run_id: UUID) -> AnalysisRun:
+    run = await get_run(session, run_id, for_update=True)
+    if run.status in TERMINAL_STATES:
+        return run
+    now = datetime.now(UTC)
+    run.cancel_requested_at = now
+    if run.status is AnalysisRunStatus.QUEUED:
+        run.status = AnalysisRunStatus.CANCELED
+        run.error_code = "canceled_before_start"
+        run.finished_at = now
+    # A RUNNING run is canceled best-effort: the engine cannot be interrupted safely,
+    # so the runner refuses to persist its result once the cancel flag is visible.
+    await session.flush()
+    return run
+
+
+async def claim_next_run(
+    session: AsyncSession, *, owner: str, settings: AgentServiceSettings, now: datetime
+) -> RunClaim | None:
+    """Lock one eligible queued run; the partial unique index serializes each session."""
+    running = aliased(AnalysisRun)
+    busy = (
+        select(running.id)
+        .where(running.session_id == AnalysisRun.session_id, running.status == AnalysisRunStatus.RUNNING)
+        .exists()
+    )
+    run = await session.scalar(
+        select(AnalysisRun)
+        .where(AnalysisRun.status == AnalysisRunStatus.QUEUED, ~busy)
+        .order_by(AnalysisRun.created_at, AnalysisRun.id)
+        .with_for_update(skip_locked=True)
+        .limit(1)
+    )
+    if run is None:
+        return None
+    run.status = AnalysisRunStatus.RUNNING
+    run.attempts += 1
+    run.lease_owner = owner
+    run.lease_expires_at = now + timedelta(seconds=settings.lease_seconds)
+    run.deadline_at = now + timedelta(seconds=settings.max_run_seconds)
+    run.started_at = run.started_at or now
+    await session.flush()
+    return RunClaim(
+        run_id=run.id,
+        session_id=run.session_id,
+        settings=settings,
+        input_request=dict(run.input_request),
+        attempts=run.attempts,
+        deadline_at=run.deadline_at,
+    )
+
+
+async def _append_message(
+    session: AsyncSession, *, session_id: UUID, run_id: UUID, role: AgentMessageRole, content: str
+) -> None:
+    sequence = (
+        await session.scalar(
+            select(func.coalesce(func.max(AgentMessage.sequence), 0)).where(AgentMessage.session_id == session_id)
+        )
+    ) + 1
+    session.add(
+        AgentMessage(
+            session_id=session_id, run_id=run_id, role=role, content=content[:4000], sequence=sequence
+        )
+    )
+
+
+async def complete_run(
+    session: AsyncSession,
+    claim: RunClaim,
+    *,
+    owner: str,
+    result: AnalysisResult | None,
+    error_code: str | None = None,
+) -> bool:
+    run = await session.scalar(
+        select(AnalysisRun)
+        .where(
+            AnalysisRun.id == claim.run_id,
+            AnalysisRun.status == AnalysisRunStatus.RUNNING,
+            AnalysisRun.lease_owner == owner,
+        )
+        .with_for_update()
+    )
+    if run is None:
+        return False
+    now = datetime.now(UTC)
+    if run.cancel_requested_at is not None:
+        run.status = AnalysisRunStatus.CANCELED
+        run.error_code = "canceled_during_run"
+        run.finished_at = now
+        run.lease_owner = None
+        run.lease_expires_at = None
+        await session.flush()
+        return True
+    if error_code is not None:
+        run.status = AnalysisRunStatus.FAILED
+        run.error_code = error_code
+        run.finished_at = now
+        run.lease_owner = None
+        run.lease_expires_at = None
+        await session.flush()
+        return True
+    assert result is not None
+    run.status = AnalysisRunStatus.SUCCEEDED
+    run.result = result.model_dump(mode="json")
+    run.output_version = result.output_version
+    run.finished_at = now
+    run.lease_owner = None
+    run.lease_expires_at = None
+    run.deadline_at = None
+    await _append_message(
+        session,
+        session_id=run.session_id,
+        run_id=run.id,
+        role=AgentMessageRole.ASSISTANT,
+        content=str((run.result.get("diagnosis") or {}).get("summary", "analysis completed")),
+    )
+    await session.flush()
+    return True
+
+
+async def recover_expired_runs(
+    session: AsyncSession, *, now: datetime, max_attempts: int
+) -> int:
+    runs = (
+        await session.scalars(
+            select(AnalysisRun)
+            .where(
+                AnalysisRun.status == AnalysisRunStatus.RUNNING,
+                AnalysisRun.lease_expires_at <= now,
+            )
+            .order_by(AnalysisRun.lease_expires_at)
+            .with_for_update(skip_locked=True)
+            .limit(50)
+        )
+    ).all()
+    for run in runs:
+        if run.attempts < max_attempts:
+            run.status = AnalysisRunStatus.QUEUED
+            run.lease_owner = None
+            run.lease_expires_at = None
+            run.deadline_at = None
+        else:
+            run.status = AnalysisRunStatus.FAILED
+            run.error_code = "lease_expired"
+            run.finished_at = now
+            run.lease_owner = None
+            run.lease_expires_at = None
+    return len(runs)

@@ -47,6 +47,28 @@ class AnalysisRequestStatus(StrEnum):
     CANCELED = "CANCELED"
 
 
+class AgentSessionType(StrEnum):
+    CHAT = "chat"
+    WORK_ORDER = "work_order"
+
+
+class AgentMessageRole(StrEnum):
+    SYSTEM = "system"
+    USER = "user"
+    ASSISTANT = "assistant"
+    TOOL = "tool"
+
+
+class AnalysisRunStatus(StrEnum):
+    """Agent-service run state; values match the PR2 gateway contract."""
+
+    QUEUED = "QUEUED"
+    RUNNING = "RUNNING"
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"
+    CANCELED = "CANCELED"
+
+
 class AuditEventType(StrEnum):
     WORK_ORDER_CREATED = "work_order.created"
     ROOT_CAUSE_EVENT_RECEIVED = "root_cause_event.received"

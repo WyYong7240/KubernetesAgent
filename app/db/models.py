@@ -4,12 +4,18 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, Enum, ForeignKey, Index, Integer, JSON, String, UniqueConstraint, Uuid, func
+from sqlalchemy import (
+    BigInteger, CheckConstraint, DateTime, Enum, ForeignKey, Index, Integer, JSON, String, Text,
+    UniqueConstraint, Uuid, func, text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
 from app.models.enums import (
+    AgentMessageRole,
+    AgentSessionType,
     AnalysisRequestStatus,
+    AnalysisRunStatus,
     AuditEventType,
     AutomationMode,
     ContextCompleteness,
@@ -217,4 +223,134 @@ class AgentAnalysisRequest(Base):
         CheckConstraint("dispatch_attempts >= 0", name="ck_analysis_requests_dispatch_nonnegative"),
         CheckConstraint("attempt_count >= 0", name="ck_analysis_requests_attempt_nonnegative"),
         Index("ix_analysis_requests_status_due", "status", "next_attempt_at"),
+    )
+
+
+class AgentSession(Base):
+    """Agent-service owned conversation/analysis container.
+
+    ``work_order_id`` carries the control-plane correlation only: the two services
+    may share a PostgreSQL instance but must not depend on cross-service foreign
+    keys or transactions.
+    """
+
+    __tablename__ = "agent_sessions"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    session_type: Mapped[AgentSessionType] = mapped_column(
+        enum_column(AgentSessionType, "agent_session_type"), nullable=False
+    )
+    work_order_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    title: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    messages: Mapped[list["AgentMessage"]] = relationship(
+        back_populates="session", order_by="AgentMessage.sequence"
+    )
+    runs: Mapped[list["AnalysisRun"]] = relationship(back_populates="session", order_by="AnalysisRun.created_at")
+
+    __table_args__ = (
+        # One work_order session per work order; chat sessions keep work_order_id NULL.
+        Index(
+            "uq_agent_sessions_work_order",
+            "work_order_id",
+            unique=True,
+            postgresql_where=text("work_order_id IS NOT NULL"),
+            sqlite_where=text("work_order_id IS NOT NULL"),
+        ),
+        CheckConstraint(
+            "(session_type = 'work_order' AND work_order_id IS NOT NULL) OR "
+            "(session_type = 'chat' AND work_order_id IS NULL)",
+            name="ck_agent_sessions_type_binding",
+        ),
+    )
+
+
+class AgentMessage(Base):
+    """Ordered message history; model input is built only from explicit, bounded history."""
+
+    __tablename__ = "agent_messages"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    session_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("agent_sessions.id", ondelete="RESTRICT"), nullable=False
+    )
+    run_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    role: Mapped[AgentMessageRole] = mapped_column(
+        enum_column(AgentMessageRole, "agent_message_role"), nullable=False
+    )
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    session: Mapped[AgentSession] = relationship(back_populates="messages")
+
+    __table_args__ = (
+        UniqueConstraint("session_id", "sequence", name="uq_agent_messages_session_sequence"),
+        CheckConstraint("sequence >= 1", name="ck_agent_messages_sequence_positive"),
+        Index("ix_agent_messages_session_created", "session_id", "created_at"),
+    )
+
+
+class AnalysisRun(Base):
+    """Durable background analysis request; the client-provided run_id is the idempotency key.
+
+    Queue state, the Agent lease and the business fact are separate: this table is
+    the service-side fact, never the work-order business state.
+    """
+
+    __tablename__ = "analysis_runs"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    session_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("agent_sessions.id", ondelete="RESTRICT"), nullable=False
+    )
+    work_order_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    status: Mapped[AnalysisRunStatus] = mapped_column(
+        enum_column(AnalysisRunStatus, "analysis_run_status"),
+        nullable=False,
+        default=AnalysisRunStatus.QUEUED,
+        server_default=AnalysisRunStatus.QUEUED.value,
+    )
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    analysis_generation: Mapped[int] = mapped_column(Integer, nullable=False)
+    context_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    context_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    input_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    input_request: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    output_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    lease_owner: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    session: Mapped[AgentSession] = relationship(back_populates="runs")
+
+    __table_args__ = (
+        # Multiple QUEUED runs may wait, but only one run may hold a session's execution slot.
+        Index(
+            "uq_analysis_runs_running_session",
+            "session_id",
+            unique=True,
+            postgresql_where=text("status = 'RUNNING'"),
+            sqlite_where=text("status = 'RUNNING'"),
+        ),
+        Index("ix_analysis_runs_status_created", "status", "created_at"),
+        Index("ix_analysis_runs_lease_expires", "lease_expires_at"),
+        CheckConstraint("attempts >= 0", name="ck_analysis_runs_attempts_nonnegative"),
+        CheckConstraint("attempt_count >= 0", name="ck_analysis_runs_attempt_nonnegative"),
+        CheckConstraint("analysis_generation >= 1", name="ck_analysis_runs_generation_positive"),
+        CheckConstraint("context_version >= 1", name="ck_analysis_runs_context_version_positive"),
     )
