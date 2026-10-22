@@ -39,7 +39,12 @@ ALLOWED_TRANSITIONS: dict[WorkOrderStatus, frozenset[WorkOrderStatus]] = {
         }
     ),
     WorkOrderStatus.DIAGNOSED: frozenset(
-        {WorkOrderStatus.PLAN_READY, WorkOrderStatus.FAILED, WorkOrderStatus.CANCELED}
+        {
+            WorkOrderStatus.PLAN_READY,
+            WorkOrderStatus.CONTEXT_READY,
+            WorkOrderStatus.FAILED,
+            WorkOrderStatus.CANCELED,
+        }
     ),
     WorkOrderStatus.PLAN_READY: frozenset(
         {WorkOrderStatus.SANDBOX_PASSED, WorkOrderStatus.FAILED, WorkOrderStatus.CANCELED}
@@ -91,6 +96,8 @@ def allowed_manual_actions(status: WorkOrderStatus) -> list[str]:
         actions.append("trigger")
     if status in {WorkOrderStatus.FAILED, WorkOrderStatus.ESCALATED}:
         actions.append("retry")
+    if status is WorkOrderStatus.DIAGNOSED:
+        actions.append("reanalyze")
     targets = ALLOWED_TRANSITIONS[status]
     if WorkOrderStatus.CANCELED in targets or WorkOrderStatus.CANCEL_REQUESTED in targets:
         actions.append("cancel")

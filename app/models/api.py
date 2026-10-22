@@ -148,6 +148,25 @@ class WorkOrderActionRequest(BaseModel):
         return value
 
 
+class WorkOrderReanalysisRequest(BaseModel):
+    """Optional body for an explicit re-analysis of a DIAGNOSED work order."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str | None = Field(default=None, max_length=1000)
+    context_version: int | None = Field(default=None, ge=1)
+
+    @field_validator("reason")
+    @classmethod
+    def normalize_reason(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("reason must not be blank when provided")
+        return value
+
+
 class FaultContextEvidenceResponse(BaseModel):
     id: str
     source: str

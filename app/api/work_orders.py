@@ -20,6 +20,7 @@ from app.models.api import (
     WorkOrderResponse,
     WorkOrderActionRequest,
     WorkOrderPageResponse,
+    WorkOrderReanalysisRequest,
     WorkOrderSummaryResponse,
 )
 from app.models.enums import WorkOrderStatus
@@ -244,6 +245,30 @@ async def retry_work_order(
     session: AsyncSession = Depends(get_session),
 ) -> WorkOrderResponse:
     return await change_state_response("retry", work_order_id, x_actor_id, session, action.reason if action else None)
+
+
+@router.post("/work-orders/{work_order_id}/reanalyze", response_model=WorkOrderResponse)
+async def reanalyze_work_order(
+    work_order_id: UUID,
+    x_actor_id: str | None = Header(default=None, max_length=128),
+    action: WorkOrderReanalysisRequest | None = Body(default=None),
+    session: AsyncSession = Depends(get_session),
+) -> WorkOrderResponse:
+    from app.work_orders.reanalysis import request_reanalysis
+
+    try:
+        work_order = await request_reanalysis(
+            session,
+            work_order_id,
+            actor_id=x_actor_id,
+            reason=action.reason if action else None,
+            context_version=action.context_version if action else None,
+        )
+        return work_order_response(work_order)
+    except WorkOrderNotFoundError as error:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Work order not found.") from error
+    except WorkOrderStateError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
 
 
 @router.post("/work-orders/{work_order_id}/cancel", response_model=WorkOrderResponse)

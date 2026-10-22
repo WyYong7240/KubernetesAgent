@@ -88,3 +88,4 @@ class AuditEventType(StrEnum):
     ANALYSIS_COMPLETED = "analysis.completed"
     ANALYSIS_FAILED = "analysis.failed"
     ANALYSIS_CANCELED = "analysis.canceled"
+    ANALYSIS_REANALYSIS_REQUESTED = "analysis.reanalysis_requested"
