@@ -4,8 +4,11 @@ from uuid import uuid4
 
 import pytest
 
-from app.agent_service.graph import LangGraphDiagnosisEngine
-from app.agent_service.model import RecordedDiagnosisModel, compact_snapshot
+from langgraph.checkpoint.memory import MemorySaver
+
+from app.agent_service.errors import DiagnosisModelError, EvidenceReferenceError
+from app.agent_service.graph import LangGraphDiagnosisEngine, build_graph
+from app.agent_service.model import RecordedDiagnosisModel, compact_snapshot, invoke_with_repair
 from app.agent_service.schemas import CommandDraft, CommandSpec, PlanOutput
 from test_agent_service_api import make_request
 
@@ -56,3 +59,74 @@ async def test_compact_snapshot_drops_raw_logs_and_bounds_items():
     assert len(compact["evidence"]) == 30
     assert len(compact["metrics"]["queries"][0]["series"]) == 5
     assert compact["missing"] == ["trace"]
+
+async def test_checkpoint_resume_does_not_repeat_diagnosis():
+    class CountingModel(RecordedDiagnosisModel):
+        def __init__(self):
+            self.calls = 0
+
+        async def diagnose(self, snapshot):
+            self.calls += 1
+            return await super().diagnose(snapshot)
+
+    model = CountingModel()
+    graph = build_graph(model, MemorySaver(), interrupt_before=["plan"])
+    state = {"request": {}, "snapshot": make_request().context_snapshot}
+    config = {"configurable": {"thread_id": "session:run"}}
+
+    interrupted = await graph.ainvoke(state, config=config)
+    assert model.calls == 1
+    assert interrupted.get("diagnosis")
+
+    resumed = await graph.ainvoke(None, config=config)
+    assert model.calls == 1
+    assert resumed.get("diagnosis") == interrupted.get("diagnosis")
+    assert resumed.get("drafts") == []
+
+
+async def test_draft_with_unknown_evidence_is_rejected():
+    from app.agent_service.schemas import CommandDraft, CommandSpec
+
+    class HallucinatingModel(RecordedDiagnosisModel):
+        async def plan(self, snapshot, diagnosis):
+            return PlanOutput(
+                drafts=[
+                    CommandDraft(
+                        display_command="kubectl get pods -n social-network",
+                        command_spec=CommandSpec(subcommand="get", namespace="social-network"),
+                        risk_level="low",
+                        rationale="inspect",
+                        evidence_refs=["ev-999"],
+                    )
+                ]
+            )
+
+    with pytest.raises(EvidenceReferenceError):
+        await LangGraphDiagnosisEngine(HallucinatingModel()).run(make_request())
+
+
+async def test_structured_output_repair_is_bounded():
+    attempts = []
+
+    async def flaky(messages):
+        attempts.append(messages)
+        if len(attempts) == 1:
+            raise ValueError("invalid schema")
+        return "ok"
+
+    assert await invoke_with_repair(flaky, []) == "ok"
+    assert len(attempts) == 2
+
+    async def broken(messages):
+        raise ValueError("still invalid")
+
+    with pytest.raises(DiagnosisModelError) as error:
+        await invoke_with_repair(broken, [])
+    assert error.value.code == "model_output_invalid"
+
+    async def timing_out(messages):
+        raise TimeoutError("slow")
+
+    with pytest.raises(DiagnosisModelError) as error:
+        await invoke_with_repair(timing_out, [])
+    assert error.value.code == "model_timeout"

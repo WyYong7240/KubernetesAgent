@@ -1,16 +1,44 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Protocol
+from typing import Any, Awaitable, Callable, Protocol
 
 from app.agent_service.config import AgentServiceSettings
+from app.agent_service.errors import DiagnosisModelError
 from app.agent_service.schemas import DiagnosisOutput, PlanOutput
+
+
+PROMPT_VERSION = "pr5-1"
+REPAIR_INSTRUCTION = "上一次输出不符合约定 schema，请严格按 schema 重新输出，不要新增字段或解释。"
+
+
+def _is_timeout(error: BaseException) -> bool:
+    return isinstance(error, TimeoutError) or "timeout" in type(error).__name__.lower()
+
+
+async def invoke_with_repair(
+    invoke: Callable[[list[dict[str, str]]], Awaitable[Any]], messages: list[dict[str, str]]
+) -> Any:
+    """One bounded repair attempt for invalid structured output; never unbounded retries."""
+    try:
+        return await invoke(messages)
+    except Exception as error:  # noqa: BLE001 - classified below
+        if _is_timeout(error):
+            raise DiagnosisModelError("model_timeout") from error
+    repair_messages = [*messages, {"role": "user", "content": REPAIR_INSTRUCTION}]
+    try:
+        return await invoke(repair_messages)
+    except Exception as error:  # noqa: BLE001
+        if _is_timeout(error):
+            raise DiagnosisModelError("model_timeout") from error
+        raise DiagnosisModelError("model_output_invalid") from error
 
 
 class DiagnosisModel(Protocol):
     """Structured-output boundary; models never choose tools or perform actions."""
 
     name: str
+    prompt_version: str
     simulated: bool
 
     async def diagnose(self, snapshot: dict[str, Any]) -> DiagnosisOutput: ...
@@ -57,6 +85,7 @@ class RecordedDiagnosisModel:
     """
 
     name = "recorded-deterministic"
+    prompt_version = PROMPT_VERSION
     simulated = True
 
     async def diagnose(self, snapshot: dict[str, Any]) -> DiagnosisOutput:
@@ -87,6 +116,7 @@ class OpenAIDiagnosisModel:
     """ChatOpenAI (OpenAI-compatible, e.g. DeepSeek) with strict structured output."""
 
     simulated = False
+    prompt_version = PROMPT_VERSION
 
     def __init__(
         self,
@@ -127,7 +157,7 @@ class OpenAIDiagnosisModel:
         ]
 
     async def diagnose(self, snapshot: dict[str, Any]) -> DiagnosisOutput:
-        return await self._diagnose.ainvoke(self._messages(snapshot))
+        return await invoke_with_repair(self._diagnose.ainvoke, self._messages(snapshot))
 
     async def plan(self, snapshot: dict[str, Any], diagnosis: DiagnosisOutput) -> PlanOutput:
         messages = self._messages(snapshot) + [
@@ -138,7 +168,7 @@ class OpenAIDiagnosisModel:
                 + "\n请只给出只读 kubectl 草案（get/describe/logs/top/rollout），没有把握就返回空列表。",
             }
         ]
-        return await self._plan.ainvoke(messages)
+        return await invoke_with_repair(self._plan.ainvoke, messages)
 
 
 def build_model(settings: AgentServiceSettings) -> DiagnosisModel:

@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.agent_gateway.contracts import AnalysisRequest
 from app.agent_service.config import AgentServiceSettings
 from app.agent_service.engine import DiagnosisEngine
+from app.agent_service.errors import DiagnosisModelError, DraftRejected, EvidenceReferenceError
 from app.agent_service.factory import build_engine
 from app.agent_service.service import (
     RunClaim,
@@ -99,6 +100,15 @@ class AnalysisRunner:
             )
         except TimeoutError:
             await self._complete(claim, result=None, error_code="run_timeout")
+            return True
+        except DiagnosisModelError as error:
+            await self._complete(claim, result=None, error_code=error.code)
+            return True
+        except DraftRejected:
+            await self._complete(claim, result=None, error_code="invalid_draft")
+            return True
+        except EvidenceReferenceError:
+            await self._complete(claim, result=None, error_code="invalid_evidence")
             return True
         except Exception as error:  # noqa: BLE001 - never persist driver/model text
             logger.warning("Engine failed: run=%s type=%s", claim.run_id, type(error).__name__)

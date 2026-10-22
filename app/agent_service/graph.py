@@ -7,6 +7,7 @@ from uuid import UUID
 from langgraph.graph import END, START, StateGraph
 
 from app.agent_gateway.contracts import AnalysisRequest, AnalysisResult
+from app.agent_service.errors import EvidenceReferenceError
 from app.agent_service.model import DiagnosisModel
 from app.agent_service.schemas import DiagnosisOutput, validate_draft
 
@@ -20,7 +21,12 @@ class GraphState(TypedDict, total=False):
     drafts: list[dict[str, Any]]
 
 
-def build_graph(model: DiagnosisModel, checkpointer: Any | None = None):
+def build_graph(
+    model: DiagnosisModel,
+    checkpointer: Any | None = None,
+    *,
+    interrupt_before: list[str] | None = None,
+):
     """Deterministic graph: evidence -> diagnosis -> read-only drafts -> end.
 
     The model never chooses tools; it only fills strict schemas. Drafts that
@@ -35,6 +41,16 @@ def build_graph(model: DiagnosisModel, checkpointer: Any | None = None):
         diagnosis = DiagnosisOutput.model_validate(state["diagnosis"])
         plan = await model.plan(state["snapshot"], diagnosis)
         drafts = [validate_draft(draft).model_dump(mode="json") for draft in plan.drafts]
+        allowed_ids = {
+            item.get("id")
+            for item in state["snapshot"].get("evidence") or []
+            if isinstance(item, dict) and item.get("id")
+        }
+        cited = [ref for hypothesis in diagnosis.hypotheses for ref in hypothesis.evidence_refs]
+        cited += [ref for draft in drafts for ref in draft.get("evidence_refs") or []]
+        unknown = [ref for ref in cited if ref not in allowed_ids]
+        if unknown:
+            raise EvidenceReferenceError("diagnosis or draft cites evidence outside the snapshot")
         return {"drafts": drafts}
 
     async def finalize_node(state: GraphState) -> dict[str, Any]:
@@ -48,7 +64,7 @@ def build_graph(model: DiagnosisModel, checkpointer: Any | None = None):
     builder.add_edge("diagnose", "plan")
     builder.add_edge("plan", "finalize")
     builder.add_edge("finalize", END)
-    return builder.compile(checkpointer=checkpointer)
+    return builder.compile(checkpointer=checkpointer, interrupt_before=interrupt_before)
 
 
 class LangGraphDiagnosisEngine:
@@ -83,7 +99,12 @@ class LangGraphDiagnosisEngine:
 
         diagnosis = dict(final.get("diagnosis") or {})
         diagnosis.update(
-            {"engine": self.name, "model": self.model.name, "simulated": self.model.simulated}
+            {
+                "engine": self.name,
+                "model": self.model.name,
+                "prompt_version": self.model.prompt_version,
+                "simulated": self.model.simulated,
+            }
         )
         drafts = list(final.get("drafts") or [])
         evidence_ids = [

@@ -15,6 +15,7 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.agent_gateway.contracts import AnalysisRequest, AnalysisState
 from app.agent_service.config import AgentServiceSettings
+from app.agent_service.errors import DiagnosisModelError, DraftRejected
 from app.agent_service.runner import AnalysisRunner
 from app.agent_service.service import (
     cancel_run,
@@ -316,3 +317,34 @@ async def test_completed_run_appears_in_session_view(database):
     assert len(runs) == 1
     assert runs[0].status is AnalysisRunStatus.SUCCEEDED
     assert runs[0].output_version == 1
+
+async def test_model_error_codes_are_persisted(database):
+    _, run, _ = await submit(database)
+
+    class BrokenEngine:
+        name = "broken"
+
+        async def run(self, request, *, session_id=None):
+            raise DiagnosisModelError("model_output_invalid")
+
+    runner = AnalysisRunner(database[0], owner="runner-a", settings=settings(), engine=BrokenEngine())
+    assert await runner.run_once() is True
+    stored_run = await stored(database, run.id)
+    assert stored_run.status is AnalysisRunStatus.FAILED
+    assert stored_run.error_code == "model_output_invalid"
+
+
+async def test_invalid_draft_is_persisted_as_invalid_draft(database):
+    _, run, _ = await submit(database)
+
+    class DraftEngine:
+        name = "draft"
+
+        async def run(self, request, *, session_id=None):
+            raise DraftRejected("write draft")
+
+    runner = AnalysisRunner(database[0], owner="runner-a", settings=settings(), engine=DraftEngine())
+    assert await runner.run_once() is True
+    stored_run = await stored(database, run.id)
+    assert stored_run.status is AnalysisRunStatus.FAILED
+    assert stored_run.error_code == "invalid_draft"

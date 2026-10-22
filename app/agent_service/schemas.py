@@ -4,6 +4,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.agent_service.errors import DraftRejected
+
 
 class Hypothesis(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -60,9 +62,9 @@ ALLOWED_RISK_LEVELS = frozenset({"low", "medium", "high"})
 def validate_draft(draft: CommandDraft) -> CommandDraft:
     """Reject drafts that already violate the read-only display contract."""
     if draft.command_spec.tool != "kubectl":
-        raise ValueError("Only kubectl drafts are accepted in PR5")
+        raise DraftRejected("Only kubectl drafts are accepted in PR5")
     if draft.command_spec.subcommand not in READ_ONLY_SUBCOMMANDS:
-        raise ValueError("Only read-only kubectl subcommands are accepted in PR5")
+        raise DraftRejected("Only read-only kubectl subcommands are accepted in PR5")
     if draft.risk_level not in ALLOWED_RISK_LEVELS:
-        raise ValueError("Unknown risk level")
+        raise DraftRejected("Unknown risk level")
     return draft
