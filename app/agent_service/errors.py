@@ -11,6 +11,14 @@ class DiagnosisModelError(RuntimeError):
         self.code = code
 
 
+class ChatUnavailable(RuntimeError):
+    """Chat is not configured (no model credentials) or the model call failed."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
 class DraftRejected(ValueError):
     """A proposed draft violates the read-only display contract."""
 

@@ -19,6 +19,7 @@ from app.agent_gateway.contracts import (
     AnalysisState,
     RunBinding,
 )
+from app.agent_service.chat import ChatModel, chat_messages
 from app.agent_service.config import AgentServiceSettings
 from app.db.models import AgentMessage, AgentSession, AnalysisRun
 from app.models.enums import AgentMessageRole, AgentSessionType, AnalysisRunStatus
@@ -40,6 +41,79 @@ class RunClaim:
     input_request: dict[str, Any]
     attempts: int
     deadline_at: datetime
+
+
+async def chat_turn(
+    session: AsyncSession,
+    model: ChatModel,
+    *,
+    thread_id: str,
+    message: str,
+    history_limit: int = 20,
+) -> tuple[str, AgentSession]:
+    """One chat turn, serialized per thread by locking the Session row.
+
+    The model runs inside that transaction so concurrent turns on the same thread
+    cannot interleave messages; chat latency is bounded by the model timeout.
+    """
+    agent_session = await session.scalar(
+        select(AgentSession)
+        .where(
+            AgentSession.session_type == AgentSessionType.CHAT,
+            AgentSession.external_thread_id == thread_id,
+        )
+        .with_for_update()
+    )
+    if agent_session is None:
+        agent_session = AgentSession(
+            session_type=AgentSessionType.CHAT,
+            external_thread_id=thread_id,
+            title=f"Chat {thread_id[:24]}",
+        )
+        session.add(agent_session)
+        await session.flush()
+
+    history_rows = list(
+        (
+            await session.scalars(
+                select(AgentMessage)
+                .where(AgentMessage.session_id == agent_session.id)
+                .order_by(AgentMessage.sequence.desc())
+                .limit(history_limit)
+            )
+        ).all()
+    )
+    history = [
+        {"role": row.role.value, "content": row.content}
+        for row in reversed(history_rows)
+        if row.role in {AgentMessageRole.USER, AgentMessageRole.ASSISTANT}
+    ]
+    next_sequence = (
+        await session.scalar(
+            select(func.coalesce(func.max(AgentMessage.sequence), 0)).where(
+                AgentMessage.session_id == agent_session.id
+            )
+        )
+    ) + 1
+    session.add(
+        AgentMessage(
+            session_id=agent_session.id,
+            role=AgentMessageRole.USER,
+            content=message[:8000],
+            sequence=next_sequence,
+        )
+    )
+    reply = await model.reply(chat_messages(history, message))
+    session.add(
+        AgentMessage(
+            session_id=agent_session.id,
+            role=AgentMessageRole.ASSISTANT,
+            content=reply[:8000],
+            sequence=next_sequence + 1,
+        )
+    )
+    await session.flush()
+    return reply, agent_session
 
 
 async def load_session_view(

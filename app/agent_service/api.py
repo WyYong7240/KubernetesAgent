@@ -5,7 +5,7 @@ import hmac
 import json
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from sqlalchemy.exc import IntegrityError
@@ -18,10 +18,13 @@ from app.agent_gateway.contracts import (
     AnalysisRunNotFoundError,
     AnalysisSnapshot,
 )
+from app.agent_service.chat import build_chat_model
 from app.agent_service.config import AgentServiceSettings
+from app.agent_service.errors import ChatUnavailable
 from app.agent_service.service import (
     SessionNotFoundError,
     cancel_run,
+    chat_turn,
     get_run,
     load_session_view,
     queued_run_count,
@@ -66,6 +69,26 @@ class SessionView(BaseModel):
     runs: list[SessionRunView]
 
 router = APIRouter(prefix="/internal/v1", tags=["internal-analysis"])
+chat_router = APIRouter(tags=["chat"])
+
+
+class ChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message: str = Field(min_length=1, max_length=10000)
+    thread_id: str = Field(min_length=1, max_length=128)
+
+    @field_validator("thread_id")
+    @classmethod
+    def normalize_thread_id(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("thread_id must not be blank")
+        return value
+
+
+class ChatResponse(BaseModel):
+    reply: str
 
 
 def service_settings(request: Request) -> AgentServiceSettings:
@@ -169,6 +192,50 @@ async def cancel_analysis_run(
     except AnalysisRunNotFoundError as error:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Analysis run not found.") from error
     return snapshot_of(run)
+
+@chat_router.post("/api/chat", response_model=ChatResponse)
+async def chat(
+    payload: ChatRequest,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> ChatResponse:
+    """Compatible with the legacy ``/api/chat`` request/response shape.
+
+    Chat fails closed when no model is configured instead of returning canned text.
+    """
+    settings = service_settings(request)
+    model = getattr(request.app.state, "chat_model", None)
+    if model is None:
+        model = build_chat_model(settings)
+    try:
+        try:
+            async with session.begin():
+                reply, _ = await chat_turn(
+                    session,
+                    model,
+                    thread_id=payload.thread_id,
+                    message=payload.message,
+                    history_limit=settings.chat_history_limit,
+                )
+        except IntegrityError:
+            # Two first turns raced to create the same thread; retry once on the existing row.
+            async with session.begin():
+                reply, _ = await chat_turn(
+                    session,
+                    model,
+                    thread_id=payload.thread_id,
+                    message=payload.message,
+                    history_limit=settings.chat_history_limit,
+                )
+    except ChatUnavailable as error:
+        detail = (
+            "Chat model is not configured."
+            if error.code == "model_not_configured"
+            else "Chat model is unavailable."
+        )
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail) from error
+    return ChatResponse(reply=reply)
+
 
 @router.get(
     "/sessions/{session_id}",

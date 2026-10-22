@@ -246,6 +246,7 @@ class AgentSession(Base):
         enum_column(AgentSessionType, "agent_session_type"), nullable=False
     )
     work_order_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    external_thread_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     title: Mapped[str | None] = mapped_column(String(200), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
@@ -265,6 +266,13 @@ class AgentSession(Base):
             unique=True,
             postgresql_where=text("work_order_id IS NOT NULL"),
             sqlite_where=text("work_order_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_agent_sessions_chat_thread",
+            "external_thread_id",
+            unique=True,
+            postgresql_where=text("session_type = 'chat'"),
+            sqlite_where=text("session_type = 'chat'"),
         ),
         CheckConstraint(
             "(session_type = 'work_order' AND work_order_id IS NOT NULL) OR "

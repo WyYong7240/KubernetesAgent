@@ -47,6 +47,7 @@ class AgentServiceSettings:
     model_base_url: str | None = None
     model_api_key: str | None = None
     model_timeout_seconds: float = 60
+    chat_history_limit: int = 20
 
     def __post_init__(self) -> None:
         for name in ("lease_seconds", "max_run_seconds", "poll_seconds"):
@@ -73,6 +74,8 @@ class AgentServiceSettings:
             raise ValueError("model_timeout_seconds must be finite and positive")
         if self.checkpoint_dsn and not self.checkpoint_dsn.startswith("postgresql://"):
             raise ValueError("checkpoint_dsn must be a postgresql:// DSN (psycopg, not asyncpg)")
+        if not 1 <= self.chat_history_limit <= 100:
+            raise ValueError("chat_history_limit must be between 1 and 100")
 
     @classmethod
     def from_environment(cls, env_file: Path | None = None) -> "AgentServiceSettings":
@@ -114,4 +117,5 @@ class AgentServiceSettings:
             model_base_url=(values.get("AGENT_MODEL_BASE_URL") or values.get("DEEPSEEK_BASE_URL") or "").strip() or None,
             model_api_key=(values.get("AGENT_MODEL_API_KEY") or values.get("DEEPSEEK_API_KEY") or "").strip() or None,
             model_timeout_seconds=number("model_timeout_seconds", defaults.model_timeout_seconds),
+            chat_history_limit=number("chat_history_limit", defaults.chat_history_limit, integer=True),
         )
