@@ -155,7 +155,7 @@ python -m app.agent_service.runner
 - 图结构为 `evidence → diagnose → plan → finalize`，模型只能填写严格 schema；任何非只读 kubectl 草案都会在落库前被拒绝。结构化输出失败只修复一次（`model_output_invalid`），超时记 `model_timeout`，引用不存在证据记 `invalid_evidence`；结果记录 `model` 与 `prompt_version`。
 - Checkpointer 使用 `langgraph-checkpoint-postgres`（psycopg），默认由 `DATABASE_URL` 推导出 `postgresql://` DSN，首次运行自动创建 `checkpoint*` 表；Windows 下 Runner 会自动切换到 `SelectorEventLoop`（psycopg async 不支持 Proactor）。
 - 兼容旧 Chat 的 `POST /api/chat`（`{message, thread_id} → {reply}`）：chat Session 按 `thread_id` 唯一、消息持久化且历史有界；未配置模型时返回 `503`，不返回伪造回复。工作台目前仍默认指向旧 `python k8sAgent.py`（38888），切换到该服务需同时对齐旧 Chat 的 MCP/RAG 能力。
-- `recorded` 模型是确定性替身：结果标记 `simulated`、不产生命令草案，只能验证链路；配置 `AGENT_MODEL_NAME` / `AGENT_MODEL_BASE_URL` / `AGENT_MODEL_API_KEY`（或 `DEEPSEEK_*`）后设 `AGENT_SERVICE_MODEL=openai` 才做真实诊断。
+- `recorded` 模型是确定性替身：结果标记 `simulated`、不产生命令草案，只能验证链路；配置 `AGENT_MODEL_NAME` / `AGENT_MODEL_BASE_URL` / `AGENT_MODEL_API_KEY`（或 `DEEPSEEK_*`）后设 `AGENT_SERVICE_MODEL=openai` 走真实模型。已用 DeepSeek `deepseek-flash` 验证：单次诊断约 11 秒、生成只读草案，工单真实端到端约 21 秒到达 `DIAGNOSED`。DeepSeek 不支持 `json_schema`，实现使用 JSON 模式并在提示词中注入 schema；模型客户端显式构造 httpx，规避本机 `NO_PROXY` 中 `[::1]` 造成的解析失败。
 
 控制面 `python -m app.agent_gateway.dispatch` 负责两件事：按短租约领取 Outbox 并 HTTP 提交（成功则工单 `CONTEXT_READY → DIAGNOSING`），以及轮询结果、校验 `run_id/input_hash/context_hash/analysis_generation/context_version` 绑定后导入（成功则 `DIAGNOSING → DIAGNOSED`）。可重试错误按指数退避，永久错误把 Outbox 与工单同时置为失败；业务取消会把已提交的 Run 标记为取消并由 Dispatcher 补发取消请求。
 

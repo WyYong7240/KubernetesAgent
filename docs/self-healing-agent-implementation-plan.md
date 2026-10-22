@@ -282,14 +282,16 @@ python -m app.agent_gateway.dispatch # Outbox Dispatcher + Reconciler
 | Checkpoint 恢复 | 中断后 `ainvoke(None)` 从检查点继续，不重复执行诊断节点 | 图测试 |
 | 版本记录 | 结果写入 `model` 与 `prompt_version=pr5-1`，与输入绑定一起持久化 | 图测试 |
 | Chat 兼容层 | `POST /api/chat` 保持 `{message, thread_id} → {reply}`；chat Session 按 `thread_id` 唯一、消息按序持久化、历史有界；同 thread 并发轮次行锁串行；未配置模型返回 503，不伪造回复 | SQLite/ASGI 与真实 PostgreSQL 测试 |
-| 全量回归 | 163 passed（含真实 PostgreSQL），无跳过/失败 | PR1–PR4 回归通过 |
+| 真实模型诊断 | DeepSeek `deepseek-flash`（JSON 模式，DeepSeek 不支持 `json_schema`）：单次 11.4s、3 条假设、引用真实证据并列出缺失信息 | 真实 API 调用 |
+| 真实模型草案 | 同一快照生成 5 条只读 kubectl 草案（rollout status/describe/get/logs/endpoints），均通过只读白名单 | 真实 API 调用 |
+| 真实 Chat | `openai:deepseek-flash` 正常回答，`/api/chat` 协议与旧入口一致 | 真实 API 调用 |
+| 真实端到端 | generation 3：Dispatcher → LangGraph(openai:deepseek-flash) → Reconciler，`DIAGNOSED`、`CONFIRMED`、20.6s、4 条假设、5 条草案、13 项证据、`simulated=false` | 真实服务 + 真实模型 |
+| 全量回归 | 167 passed（含真实 PostgreSQL），无跳过/失败 | PR1–PR4 回归通过 |
 
 尚未完成（PR5 剩余）：
 
-- 真实模型验收：配置 `AGENT_MODEL_*`/`DEEPSEEK_*` 后把 `AGENT_SERVICE_MODEL` 切到 `openai`，验证结构化诊断与草案质量（当前默认 recorded 模型，结果标记 `simulated`）。
-- Chat UI 切换到该服务，并把旧 Chat 的 MCP/RAG 能力对齐；当前 `/api/chat` 已兼容，但工作台仍默认指向旧 `k8sAgent.py`（38888）。
-- 普通 Chat 迁移到该服务并保持 `/api/chat` 兼容、Session 追问与历史输入展示。
-- 更多并发组合（取消与导入同时发生）与真实模型输出的质量验收。
+- Chat UI 切换到该服务，并把旧 Chat 的 MCP/RAG 能力对齐；`/api/chat` 已兼容并经真实模型验证，但工作台仍默认指向旧 `k8sAgent.py`（38888）。
+- 更多并发组合（取消与导入同时发生）与真实模型输出的持续质量观察。
 
 ## 7. PR6：结构化 CommandPlan 与本地策略控制
 

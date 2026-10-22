@@ -4,7 +4,9 @@
 
 页面沿用工单工作台的深蓝导航、雾白底色和绿色强调色。桌面使用会话列表与对话主区；960px 以下将会话列表收进对话框，预设和操作人设置在所有尺寸均可访问。新对话展示提问引导卡片，选择后填入输入框供编辑，不直接发送。
 
-保留 `/api/chat` 请求中的 `message`、`thread_id` 和响应中的 `reply`；PR5 已在独立 Agent 服务提供同形接口（chat Session 按 thread_id 持久化、历史有界、未配置模型返回 503），但本页面仍默认连接旧 `k8sAgent.py`。继续读取原有 `k8s_agent_chat_history`、`k8s_agent_presets`、`k8s_agent_users` 本地存储键；操作人仍是消息和导出报告的本地标记。工单/Chat 切换继续保留已挂载组件和草稿。
+保留 `/api/chat` 请求中的 `message`、`thread_id` 和响应中的 `reply`；PR5 已在独立 Agent 服务提供同形接口并完成真实模型验证（chat Session 按 thread_id 持久化、历史有界、未配置模型返回 503），但本页面仍默认连接旧 `k8sAgent.py`。
+
+切换影响：新服务目前是“模型 + 持久历史”，**尚无旧 Chat 的多智能体路由、Kubernetes MCP 工具调用与 Chroma/RAG 检索**；直接切换会丢失这些能力。建议先对齐只读 MCP 工具与知识库，再通过 `CHAT_API_TARGET` 切换，并保留回滚到 38888 的开关。继续读取原有 `k8s_agent_chat_history`、`k8s_agent_presets`、`k8s_agent_users` 本地存储键；操作人仍是消息和导出报告的本地标记。工单/Chat 切换继续保留已挂载组件和草稿。
 
 消息正文支持复制、Markdown 表格、引用与代码高亮；模型输出继续经过 DOMPurify 净化。Enter 发送、Shift+Enter 换行，IME 组合输入期间的 Enter 不发送。设置与手机会话面板使用原生模态对话框，支持 Escape 关闭和焦点约束。Markdown 导出沿用报告内容；PDF 沿用浏览器打印入口，并补充长文打印时的页面高度与溢出样式。
 
