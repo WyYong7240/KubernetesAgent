@@ -55,7 +55,7 @@ DAGGER 根因事件 → 工单 API / PostgreSQL
 | PR3 | 已完成 | Chat/工单导航、分页筛选、详情/事件/审计、带原因的人工操作、轮询及异常/窄屏交互 |
 | Chat 改版 | 已完成 | 统一视觉、会话列表/设置、提问卡片、复制/导出、代码高亮、输入交互和旧存储兼容 |
 | PR4 | 已完成 | 真实只读 MCP/Prometheus 采集、namespace/工具准入、FaultContext 与证据、原子提交 Outbox、Worker 真实处理器、详情展示 |
-| PR5 | 进行中 | 已交付：独立服务入口、内部 202/409/404/取消协议、Session/消息/Run 持久化、每 Session 串行运行租约、可回收 Runner、mock 确定性引擎、Outbox Dispatcher/Reconciler、`DIAGNOSING` 迁移与结果导入、显式重新分析（新 generation/Run、旧结果保留）、分析结果页签、全局并发/排队上限与 Session 读取接口；未交付：LangGraph/Checkpointer、真实模型、普通 Chat 迁移 |
+| PR5 | 进行中 | 已交付：独立服务入口、内部 202/409/404/取消协议、Session/消息/Run 持久化、每 Session 串行运行租约、可回收 Runner、mock 确定性引擎、Outbox Dispatcher/Reconciler、`DIAGNOSING` 迁移与结果导入、显式重新分析（新 generation/Run、旧结果保留）、分析结果页签、全局并发/排队上限、Session 读取接口与工单 Session 历史展示；未交付：LangGraph/Checkpointer、真实模型、普通 Chat 迁移 |
 | PR6–PR12 | 待实施 | 命令策略、认证、沙箱/dry-run、审批、受控执行、效果验证/补偿和灰度 |
 
 当前真实工单的可演示路径：
@@ -95,6 +95,9 @@ CONTEXT_READY → Dispatcher 提交 → DIAGNOSING → Agent Runner（mock）→
 | `826710e` | PR5 重新分析、崩溃窗口测试与 UI 状态 |
 | `9df7b79` | PR5 并发/排队上限与 Session 读取接口 |
 | `2632da4` | PR5 容量、超时与 Session 视图测试 |
+| `5252035` | PR5 控制面 Session 历史代理 |
+| `d1ee43e` | PR5 工作台 Session 历史展示 |
+| `01ed90e` | PR5 Session 代理与绑定测试 |
 
 | 路径 | 接手时关注点 |
 | --- | --- |
@@ -105,6 +108,7 @@ CONTEXT_READY → Dispatcher 提交 → DIAGNOSING → Agent Runner（mock）→
 | [app/agent_service](../app/agent_service) | 独立服务入口、内部协议、Session/Run 仓储、运行 Runner 与 mock 引擎 |
 | [app/agent_gateway](../app/agent_gateway) | 契约、HTTP 客户端、Dispatcher/Reconciler 与取消补发 |
 | [app/work_orders/reanalysis.py](../app/work_orders/reanalysis.py) | 显式重新分析：新 generation/Run 绑定既有不可变上下文 |
+| [app/work_orders/session_view.py](../app/work_orders/session_view.py) | 通过 Agent 服务读取绑定 Session 的消息与 Run，不跨服务读表 |
 | [queue.py](../app/work_orders/queue.py)、[worker.py](../app/work_orders/worker.py) | 行锁领取、数据库时间、租约令牌、取消与接管 |
 | [handlers.py](../app/work_orders/handlers.py) | `ContextHandler.prepare()` 与 `PreparedContext.persist()` 扩展点；后者只在短事务持久化 |
 | [contracts.py](../app/agent_gateway/contracts.py) | 网关 `AnalysisRequest/Receipt/Snapshot` 契约；PR4 Outbox 与 PR5 服务已复用 |
@@ -154,7 +158,7 @@ npm run dev
 | 2026-10-21 Chat 改版 | 前端构建、桌面/手机/默认窗口、消息/配置/草稿/导出、HTML 净化及 Enter/IME 检查通过；同样未调用真实模型/MCP，未实际保存 PDF |
 | 2026-10-21 文档同步 | 核对代码入口、Git 基线、迁移文件与文档链接；未重新执行上述代码验收 |
 | 2026-10-21 PR4 | 真实 MCP/Prometheus 只读联调通过；事件→`CONTEXT_READY` 端到端成功（context v1 complete、41 Pod、6 组指标、121 点）；真实 PostgreSQL 9 项 PR4 测试通过；全量 89 passed；前端构建通过（JS 340.61 kB） |
-| 2026-10-21 PR5（进行中） | 内部协议与运行租约；Outbox → Dispatcher → 38900 → Runner → Reconciler 跨进程联调：`DIAGNOSED`、Outbox `CONFIRMED`、13 项证据引用；显式重新分析第二轮（generation 2）→ 再次 `DIAGNOSED`，旧结果保留；真实 PostgreSQL 28 项 PR5 测试（含 2 项崩溃窗口）；全量 134 passed |
+| 2026-10-21 PR5（进行中） | 内部协议与运行租约；Outbox → Dispatcher → 38900 → Runner → Reconciler 跨进程联调：`DIAGNOSED`、Outbox `CONFIRMED`、13 项证据引用；显式重新分析第二轮（generation 2）→ 再次 `DIAGNOSED`，旧结果保留；真实 PostgreSQL 28 项 PR5 测试（含 2 项崩溃窗口）；全量 141 passed |
 
 常用复验命令：
 

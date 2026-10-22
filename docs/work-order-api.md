@@ -83,3 +83,22 @@ X-Actor-Id: local-developer
 - 效果：`analysis_generation` 加一、新建一条 `PENDING` Outbox 绑定所选上下文（新 `run_id`、同一 `context_hash`），工单回到 `CONTEXT_READY`，由 Dispatcher 重新提交；旧 Outbox 行与旧诊断结果保留为历史，不再作为当前结果。
 - 非 `DIAGNOSED` 状态返回 409；工单不存在返回 404；非法请求体返回 422。
 - 详情响应的 `analysis_request` 增加 `result`、`result_version`、`imported_at`；诊断页签展示摘要、证据引用与命令草案，并明确标注 `simulated`。"
+
+## PR5 增量：关联 Session 历史
+
+`GET /api/v1/work-orders/{id}/session` 返回该工单绑定的 Agent Session 摘要：
+
+```json
+{
+  "work_order_id": "...",
+  "agent_session_id": "ec0755cc-...",
+  "run_id": "...",
+  "messages": [{ "role": "assistant", "content": "…", "run_id": "...", "sequence": 1, "created_at": "..." }],
+  "runs": [{ "run_id": "...", "status": "SUCCEEDED", "attempts": 1, "context_version": 1, "finished_at": "...", "result_version": 1, "error_code": null }]
+}
+```
+
+- 控制面不直接读 `agent_messages`/`analysis_runs`，而是调用 Agent 服务的 `/internal/v1/sessions/{id}`；这样拆分部署时不需要共享表结构。
+- 工单尚未绑定 Session 时返回 404；Agent 服务不可用返回 502；未知工单 404。
+- 消息与 Run 数量由服务端限制（默认 50 / 20），工作台在“分析结果”页按需加载并提供刷新。
+- Session 消息同样来自 mock 引擎，内容标记 `simulated`，不代表真实诊断。

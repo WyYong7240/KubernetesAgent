@@ -271,7 +271,8 @@ python -m app.agent_gateway.dispatch # Outbox Dispatcher + Reconciler
 | 容量限制 | 全局 `max_concurrent_runs` 限制同时运行的 Run；`max_queued_runs` 超限返回 429 + `Retry-After`，幂等重放不受限 | API 与真实 PostgreSQL 测试 |
 | 运行超时 | 引擎超过 `max_run_seconds` 以 `run_timeout` 失败，不落结果 | 慢引擎测试 |
 | Session 读取 | `GET /internal/v1/sessions/{id}` 返回有界消息与 Run 列表，供后续 UI 展示，不跨服务读表 | 协议与真实 PostgreSQL 测试 |
-| 全量回归 | 134 passed（含真实 PostgreSQL），无跳过/失败 | PR1–PR4 回归通过 |
+| Session 展示 | 控制面 `GET /api/v1/work-orders/{id}/session` 代理 Agent 服务的 Session 视图；缺失绑定 404、服务不可用 502；工作台分析页展示消息与 Run 历史 | 网关、代理与真实 PostgreSQL 测试 |
+| 全量回归 | 141 passed（含真实 PostgreSQL），无跳过/失败 | PR1–PR4 回归通过 |
 
 尚未完成（PR5 剩余）：
 
