@@ -28,6 +28,8 @@ class AgentServiceSettings:
     poll_seconds: float = 1
     max_attempts: int = 3
     max_input_bytes: int = 262_144
+    max_concurrent_runs: int = 4
+    max_queued_runs: int = 100
     engine: str = "mock"
 
     def __post_init__(self) -> None:
@@ -43,6 +45,10 @@ class AgentServiceSettings:
             raise ValueError("max_input_bytes must be between 4096 and 4 MiB")
         if not 1 <= self.port <= 65535:
             raise ValueError("port must be between 1 and 65535")
+        if not 1 <= self.max_concurrent_runs <= 64:
+            raise ValueError("max_concurrent_runs must be between 1 and 64")
+        if not 1 <= self.max_queued_runs <= 10_000:
+            raise ValueError("max_queued_runs must be between 1 and 10000")
         if self.engine not in {"mock"}:
             raise ValueError("Only the mock engine is available until PR5 wires the model provider")
 
@@ -70,5 +76,9 @@ class AgentServiceSettings:
             poll_seconds=number("poll_seconds", defaults.poll_seconds),
             max_attempts=number("max_attempts", defaults.max_attempts, integer=True),
             max_input_bytes=number("max_input_bytes", defaults.max_input_bytes, integer=True),
+            max_concurrent_runs=number(
+                "max_concurrent_runs", defaults.max_concurrent_runs, integer=True
+            ),
+            max_queued_runs=number("max_queued_runs", defaults.max_queued_runs, integer=True),
             engine=(values.get("AGENT_SERVICE_ENGINE") or defaults.engine).strip(),
         )

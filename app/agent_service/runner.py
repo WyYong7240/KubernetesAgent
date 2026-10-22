@@ -16,6 +16,7 @@ from app.agent_service.service import (
     claim_next_run,
     complete_run,
     recover_expired_runs,
+    running_run_count,
 )
 
 
@@ -59,6 +60,8 @@ class AnalysisRunner:
     async def claim(self) -> RunClaim | None:
         try:
             async with self.sessions.begin() as session:
+                if await running_run_count(session) >= self.settings.max_concurrent_runs:
+                    return None
                 now = await self._now(session)
                 return await claim_next_run(
                     session, owner=self.owner, settings=self.settings, now=now

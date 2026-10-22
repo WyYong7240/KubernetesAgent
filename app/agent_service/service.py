@@ -28,6 +28,10 @@ TERMINAL_STATES = frozenset(
 )
 
 
+class SessionNotFoundError(LookupError):
+    pass
+
+
 @dataclass(frozen=True, slots=True)
 class RunClaim:
     run_id: UUID
@@ -36,6 +40,53 @@ class RunClaim:
     input_request: dict[str, Any]
     attempts: int
     deadline_at: datetime
+
+
+async def load_session_view(
+    session: AsyncSession, session_id: UUID, *, message_limit: int = 50, run_limit: int = 20
+) -> tuple[AgentSession, list[AgentMessage], list[AnalysisRun]]:
+    agent_session = await session.get(AgentSession, session_id)
+    if agent_session is None:
+        raise SessionNotFoundError(str(session_id))
+    messages = list(
+        (
+            await session.scalars(
+                select(AgentMessage)
+                .where(AgentMessage.session_id == session_id)
+                .order_by(AgentMessage.sequence.desc())
+                .limit(message_limit)
+            )
+        ).all()
+    )
+    runs = list(
+        (
+            await session.scalars(
+                select(AnalysisRun)
+                .where(AnalysisRun.session_id == session_id)
+                .order_by(AnalysisRun.created_at.desc())
+                .limit(run_limit)
+            )
+        ).all()
+    )
+    return agent_session, list(reversed(messages)), runs
+
+
+async def queued_run_count(session: AsyncSession) -> int:
+    return int(
+        await session.scalar(
+            select(func.count(AnalysisRun.id)).where(AnalysisRun.status == AnalysisRunStatus.QUEUED)
+        )
+        or 0
+    )
+
+
+async def running_run_count(session: AsyncSession) -> int:
+    return int(
+        await session.scalar(
+            select(func.count(AnalysisRun.id)).where(AnalysisRun.status == AnalysisRunStatus.RUNNING)
+        )
+        or 0
+    )
 
 
 def binding_of(run: AnalysisRun) -> RunBinding:
