@@ -289,7 +289,7 @@ async def test_slow_engine_times_out_and_fails_the_run(database):
     class SlowEngine:
         name = "slow-test"
 
-        async def run(self, request):
+        async def run(self, request, *, session_id=None):
             await asyncio.sleep(2)
             raise AssertionError("unreachable")
 
