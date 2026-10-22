@@ -480,4 +480,5 @@ async def test_downgrade_does_not_delete_immutable_worker_audits(database):
         async with engine.begin() as connection:
             await connection.run_sync(downgrade)
     async with database[0]() as session:
-        assert await session.scalar(text("SELECT version_num FROM alembic_version")) == "20261020_0002"
+        # The whole downgrade command rolls back, so the database stays at the current head.
+        assert await session.scalar(text("SELECT version_num FROM alembic_version")) == "20261021_0003"
