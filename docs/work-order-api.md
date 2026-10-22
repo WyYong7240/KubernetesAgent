@@ -102,3 +102,8 @@ X-Actor-Id: local-developer
 - 工单尚未绑定 Session 时返回 404；Agent 服务不可用返回 502；未知工单 404。
 - 消息与 Run 数量由服务端限制（默认 50 / 20），工作台在“分析结果”页按需加载并提供刷新。
 - Session 消息同样来自 mock 引擎，内容标记 `simulated`，不代表真实诊断。
+- 页签可直接通过地址打开：`#/orders/{id}?tab=analysis`（也可用 `overview`、`context`、`events`、`audit`），便于分享与浏览器验收。
+
+![PR5 分析结果与 Session 历史](images/pr5-analysis.png)
+
+![PR5 故障上下文证据](images/pr5-context.png)

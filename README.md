@@ -146,7 +146,7 @@ python -m app.agent_service.runner
 
 控制面 `python -m app.agent_gateway.dispatch` 负责两件事：按短租约领取 Outbox 并 HTTP 提交（成功则工单 `CONTEXT_READY → DIAGNOSING`），以及轮询结果、校验 `run_id/input_hash/context_hash/analysis_generation/context_version` 绑定后导入（成功则 `DIAGNOSING → DIAGNOSED`）。可重试错误按指数退避，永久错误把 Outbox 与工单同时置为失败；业务取消会把已提交的 Run 标记为取消并由 Dispatcher 补发取消请求。
 
-`DIAGNOSED` 工单可在工作台点击“重新分析”（`POST /api/v1/work-orders/{id}/reanalyze`）：不重新采集，而是把选定的不可变上下文绑定到新的 `analysis_generation` 与新 Run，旧结果保留为历史；`analysis.reanalysis_requested` 审计记录操作原因。
+工作台的“分析结果”页签可直接用 `#/orders/{id}?tab=analysis` 打开，展示诊断、证据引用与绑定 Session 的消息/Run 历史；截图见 [工单 API 与页面](docs/work-order-api.md)。`DIAGNOSED` 工单可在工作台点击“重新分析”（`POST /api/v1/work-orders/{id}/reanalyze`）：不重新采集，而是把选定的不可变上下文绑定到新的 `analysis_generation` 与新 Run，旧结果保留为历史；`analysis.reanalysis_requested` 审计记录操作原因。
 
 服务还提供有界的 `GET /internal/v1/sessions/{id}`（消息与 Run 历史），控制面通过 `GET /api/v1/work-orders/{id}/session` 代理给工作台展示，不跨服务读表。容量上限：`AGENT_SERVICE_MAX_CONCURRENT_RUNS` 控制同时运行的 Run，`AGENT_SERVICE_MAX_QUEUED_RUNS` 超限时返回 `429`（幂等重放不受限），`AGENT_SERVICE_MAX_RUN_SECONDS` 到时会以 `run_timeout` 结束。
 
