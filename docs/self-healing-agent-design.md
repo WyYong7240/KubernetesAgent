@@ -1,6 +1,6 @@
 # Kubernetes 自检自愈运维助手：详细设计与实施计划
 
-> 状态：已确认的设计基线；2026-10-20 修订为独立 Agent 服务与工单 Session 架构。2026-10-21 同步：PR1–PR4 已交付，PR5 进行中（服务基础、内部协议与运行租约已落地，诊断仍为 mock 引擎）
+> 状态：已确认的设计基线；2026-10-20 修订为独立 Agent 服务与工单 Session 架构。2026-10-21 同步：PR1–PR4 已交付；PR5 进行中（服务基础、内部协议、Dispatcher/Reconciler、`DIAGNOSING` 与结果导入已落地，诊断仍为 mock 引擎）
 >
 > 范围：在当前 KubernetesAgent 项目中迭代实现；不包含 DSH 插件
 >
@@ -131,7 +131,7 @@ PENDING_APPROVAL --取消--> CANCELED
 `EXECUTING` 或 `VERIFYING` 收到取消请求时先进入 `CANCEL_REQUESTED`。执行器确认尚未产生写入时才转为 `CANCELED`；若已经产生变更，则进入 `ESCALATED` 并由人工决定验证或回滚，不能把已变更的集群误标为“已取消”。`RESOLVED`、`ROLLED_BACK`、`ESCALATED`、`FAILED` 与 `CANCELED` 是终态；仅人工重试可以将 `FAILED` 或 `ESCALATED` 创建为新的处理尝试并重新入队。
 每次状态迁移均产生不可变的 `audit_events` 记录。当前状态保留在 `work_orders`，完整历史从审计事件重建。
 
-`PROCESSING` 表示上下文采集中；`CONTEXT_READY` 表示上下文已落库且待交接；`DIAGNOSING` 表示 Agent 服务已持久接收分析任务，包含服务端排队与运行；`DIAGNOSED` 表示控制面已校验并落库诊断和命令草案。`DIAGNOSING` 是 PR5 待新增状态，PR1 当前代码尚未支持。
+`PROCESSING` 表示上下文采集中；`CONTEXT_READY` 表示上下文已落库且待交接；`DIAGNOSING` 表示 Agent 服务已持久接收分析任务，包含服务端排队与运行；`DIAGNOSED` 表示控制面已校验并落库诊断和命令草案。`DIAGNOSING` 已在 PR5 的迁移中新增，`CONTEXT_READY → DIAGNOSING → DIAGNOSED` 已由 Dispatcher/Reconciler 驱动。
 
 仅只读、可重入的上下文任务允许经受控恢复路径 `PROCESSING → QUEUED` 自动重试或租约回收。`attempt_count` 保持 PR1 语义：初始为 0，仅人工重试递增；自动恢复单独计数且有上限，人工重试开启新一轮预算。上下文租约代次单调递增且不随人工重试归零。分析提交重试沿用同一 `run_id`，不因网络重试创建新的处理尝试；分析运行恢复由 Agent 服务自己的运行租约和 Checkpoint 管理。
 
@@ -240,7 +240,7 @@ app/
 
 以下是 PR2 固化、PR4/PR5 分阶段实现的版本化内部契约；PR5 已在独立 Agent 服务中注册这些路由并落地 Session/Run 持久化，控制面 Dispatcher/Reconciler 与结果导入仍未实现。UI 通过公开 Chat/Session 接口访问，后台工单接口仅允许控制面服务身份调用。
 
-PR2 提供了 `app/agent_gateway/contracts.py` 的版本化请求/响应模型、规范化哈希和网关 Protocol，并用测试替身验证幂等、冲突、Session 关联与取消语义。PR4 的 Outbox 直接保存该 `AnalysisRequest` 信封；PR5 的 Agent 服务持久接收后返回 `202`，使用独立的运行租约执行，当前引擎为明确标注的 mock，未调用模型。控制面到 Agent 的 HTTP 客户端、Dispatcher/Reconciler 与结果导入属于 PR5 剩余工作。
+PR2 提供了 `app/agent_gateway/contracts.py` 的版本化请求/响应模型、规范化哈希和网关 Protocol。PR4 的 Outbox 直接保存该 `AnalysisRequest` 信封；PR5 的 Agent 服务持久接收后返回 `202`，使用独立的运行租约执行。控制面 `app/agent_gateway/dispatch.py` 的 Dispatcher 提交并驱动 `CONTEXT_READY → DIAGNOSING`，Reconciler 校验绑定后导入结果并驱动 `DIAGNOSING → DIAGNOSED`；当前引擎为明确标注的 mock，未调用模型。
 
 | 接口 | 语义 |
 | --- | --- |

@@ -55,7 +55,7 @@ DAGGER 根因事件 → 工单 API / PostgreSQL
 | PR3 | 已完成 | Chat/工单导航、分页筛选、详情/事件/审计、带原因的人工操作、轮询及异常/窄屏交互 |
 | Chat 改版 | 已完成 | 统一视觉、会话列表/设置、提问卡片、复制/导出、代码高亮、输入交互和旧存储兼容 |
 | PR4 | 已完成 | 真实只读 MCP/Prometheus 采集、namespace/工具准入、FaultContext 与证据、原子提交 Outbox、Worker 真实处理器、详情展示 |
-| PR5 | 进行中 | 已交付：独立服务入口、内部 202/409/404/取消协议、Session/消息/Run 持久化、每 Session 串行运行租约、可回收 Runner、mock 确定性引擎；未交付：LangGraph/Checkpointer、真实模型、Dispatcher/Reconciler、`DIAGNOSING`、Session/草案 UI、Chat 迁移 |
+| PR5 | 进行中 | 已交付：独立服务入口、内部 202/409/404/取消协议、Session/消息/Run 持久化、每 Session 串行运行租约、可回收 Runner、mock 确定性引擎、Outbox Dispatcher/Reconciler、`DIAGNOSING` 迁移与结果导入、分析结果页签；未交付：LangGraph/Checkpointer、真实模型、普通 Chat 迁移 |
 | PR6–PR12 | 待实施 | 命令策略、认证、沙箱/dry-run、审批、受控执行、效果验证/补偿和灰度 |
 
 当前真实工单的可演示路径：
@@ -63,11 +63,12 @@ DAGGER 根因事件 → 工单 API / PostgreSQL
 ```text
 manual_only：事件 → WAITING_MANUAL → 人工触发 → QUEUED → Worker 只读采集 → CONTEXT_READY
 auto_triage：事件 → QUEUED → Worker 只读采集 → CONTEXT_READY
+CONTEXT_READY → Dispatcher 提交 → DIAGNOSING → Agent Runner（mock）→ Reconciler 导入 → DIAGNOSED
 ```
 
 配置 `CONTEXT_MCP_URL`、`CONTEXT_CLUSTER_ID`、`CONTEXT_ALLOWED_NAMESPACES` 后，`python -m app.worker` 消费真实工单；未配置时仍报告未配置并退出。`python -m app.worker --once` 处理完当前到期工单后退出，`python -m app.context.smoke` 可单独跑一次真实采集而不写数据库。PR2 的 DemoHandler 仍只在新 `demo:*` 队列验证领取框架，结果 `ESCALATED` 表示需要人工处理，不是故障已修复。
 
-当前数据库表为 `work_orders`、`root_cause_events`、`audit_events`、`fault_contexts`、`agent_analysis_requests`，以及 PR5 的 `agent_sessions`、`agent_messages`、`analysis_runs`；仓库迁移 head 为 `20261021_0004`。PR4 的 Outbox 只落 `PENDING`，Dispatcher/Reconciler 与 `DIAGNOSING` 尚未实现；Agent 服务的内部 HTTP 路由已注册并可用，但它仍是 mock 引擎，不调用模型，也不产生命令草案。
+当前数据库表为 `work_orders`、`root_cause_events`、`audit_events`、`fault_contexts`、`agent_analysis_requests`，以及 PR5 的 `agent_sessions`、`agent_messages`、`analysis_runs`；仓库迁移 head 为 `20261021_0005`。Outbox 由 Dispatcher 提交、Reconciler 导入，工单可到达 `DIAGNOSED`；Agent 服务仍是 mock 引擎，不调用模型、不产生命令草案，因此 `DIAGNOSED` 不代表真实根因结论。
 
 目前事件入口仅接受 `manual_only` 与 `auto_triage`，其他自动化模式返回 422。设计中的更高自动化等级仍属后续阶段。人工 API 的 `X-Actor-Id` 是开发用声明标记，正式用户/服务身份与权限在 PR7 接入；PR7 完成前不把这些入口作为共享环境正式服务发布。
 
@@ -87,14 +88,18 @@ auto_triage：事件 → QUEUED → Worker 只读采集 → CONTEXT_READY
 | `df84ac3` | PR4 Outbox 改存网关 `AnalysisRequest` 信封（哈希与 generation 对齐契约） |
 | `4650719` | PR5 Session/消息/Run 表、内部协议 API、运行租约与 mock 引擎 |
 | `574107e` | PR5 内部协议、租约与恢复测试 |
+| `ca23429` | PR5 Dispatcher/Reconciler、`DIAGNOSING` 迁移与结果导入 |
+| `6c0523c` | PR5 工作台“分析结果”页签 |
+| `e30b8cc` | PR5 网关/调度/导入/取消测试 |
 
 | 路径 | 接手时关注点 |
 | --- | --- |
-| [app/main.py](../app/main.py)、[app/api/work_orders.py](../app/api/work_orders.py) | 控制面入口、事件/查询/人工操作、CORS 与详情上下文投影 |
+| [app/main.py](../app/main.py)、[app/api/work_orders.py](../app/api/work_orders.py) | 控制面入口、事件/查询/人工操作、CORS 与详情上下文/分析结果投影 |
 | [app/work_orders/service.py](../app/work_orders/service.py)、[transitions.py](../app/work_orders/transitions.py) | 业务事务、脱敏、分页、状态校验、审计与 Outbox 失效 |
 | [app/worker.py](../app/worker.py) | 真实上下文 Worker（`--context`/默认启用、`--once`）与隔离 Demo CLI |
 | [app/context](../app/context) | 配置、范围准入、MCP/Prometheus 客户端、采集器、Outbox 持久化、采集 smoke |
 | [app/agent_service](../app/agent_service) | 独立服务入口、内部协议、Session/Run 仓储、运行 Runner 与 mock 引擎 |
+| [app/agent_gateway](../app/agent_gateway) | 契约、HTTP 客户端、Dispatcher/Reconciler 与取消补发 |
 | [queue.py](../app/work_orders/queue.py)、[worker.py](../app/work_orders/worker.py) | 行锁领取、数据库时间、租约令牌、取消与接管 |
 | [handlers.py](../app/work_orders/handlers.py) | `ContextHandler.prepare()` 与 `PreparedContext.persist()` 扩展点；后者只在短事务持久化 |
 | [contracts.py](../app/agent_gateway/contracts.py) | 网关 `AnalysisRequest/Receipt/Snapshot` 契约；PR4 Outbox 与 PR5 服务已复用 |
@@ -114,9 +119,10 @@ auto_triage：事件 → QUEUED → Worker 只读采集 → CONTEXT_READY
 python -m alembic upgrade head
 python -m uvicorn app.main:app --host 127.0.0.1 --port 38889
 
-# 独立 Agent 服务与后台分析 Runner（PR5，两个进程）
+# 独立 Agent 服务、后台分析 Runner 与控制面 Dispatcher（PR5，三个进程）
 python -m app.agent_service
 python -m app.agent_service.runner
+python -m app.agent_gateway.dispatch
 
 # 另一个终端；旧 Chat 需要已有模型/MCP 依赖与配置，启动会初始化外部能力
 python k8sAgent.py
@@ -143,7 +149,7 @@ npm run dev
 | 2026-10-21 Chat 改版 | 前端构建、桌面/手机/默认窗口、消息/配置/草稿/导出、HTML 净化及 Enter/IME 检查通过；同样未调用真实模型/MCP，未实际保存 PDF |
 | 2026-10-21 文档同步 | 核对代码入口、Git 基线、迁移文件与文档链接；未重新执行上述代码验收 |
 | 2026-10-21 PR4 | 真实 MCP/Prometheus 只读联调通过；事件→`CONTEXT_READY` 端到端成功（context v1 complete、41 Pod、6 组指标、121 点）；真实 PostgreSQL 9 项 PR4 测试通过；全量 89 passed；前端构建通过（JS 340.61 kB） |
-| 2026-10-21 PR5（进行中） | 内部协议 202/409/404/取消与幂等；真实 PostgreSQL 8 项运行租约/串行测试通过；PR4 Outbox → 38900 → Runner → `SUCCEEDED` 跨进程联调成功（mock 引擎，13 项证据引用）；全量 104 passed |
+| 2026-10-21 PR5（进行中） | 内部协议 202/409/404/取消与幂等；真实 PostgreSQL 8 项运行租约测试；Outbox → Dispatcher → 38900 → Runner → Reconciler 跨进程联调：工单 `DIAGNOSED`、Outbox `CONFIRMED`、13 项证据引用；真实 PostgreSQL 10 项调度/导入/取消测试；全量 120 passed |
 
 常用复验命令：
 
@@ -155,6 +161,7 @@ python -m app.context.smoke --namespace social-network --kind Deployment --name 
 python -m app.worker --once
 python -m app.agent_service            # 38900 内部 API
 python -m app.agent_service.runner     # 后台分析 Runner
+python -m app.agent_gateway.dispatch   # Outbox Dispatcher + Reconciler
 cd k8sAgentUI
 npm run build
 ```
@@ -165,13 +172,12 @@ PostgreSQL 测试使用随机 `pr1_test_*` / `pr2_test_*` / `pr4_test_*` / `pr5_
 
 PR4 已完成只读采集与交接意图落库：`CONTEXT_READY` 可达，Outbox 为 `PENDING`。PR5 已完成独立服务基础：内部协议可持久接收 Run、每工单唯一 Session、每 Session 串行运行租约、Runner 可回收、跨进程联调成功；当前引擎是 mock 确定性实现，结果标记 `simulated` 且不产生命令草案。
 
-PR5 剩余工作：
+PR5 已完成服务基础、内部协议、运行租约、Dispatcher/Reconciler、`DIAGNOSING` 与结果导入、工单分析结果页签。PR5 剩余工作：
 
-1. 接入 LangGraph 诊断/规划图与 PostgreSQL Checkpointer（当前 Python 环境未安装 `langgraph`/`langchain`/`langgraph-checkpoint-postgres`，需要确认依赖安装与版本）。
-2. 真实模型 provider（`DEEPSEEK_API_KEY` 等仍未配置）与结构化诊断、命令草案。
-3. 控制面 Dispatcher/Reconciler、`DIAGNOSING` 状态迁移、结果幂等导入与迟到结果隔离。
-4. 工单详情关联 Session、进度/证据/草案展示；普通 Chat 迁移到该服务并保持 `/api/chat` 兼容。
-5. 取消/人工重试与在途确认、结果的竞争测试，以及提交前后崩溃注入。
+1. 接入 LangGraph 诊断/规划图与 PostgreSQL Checkpointer（当前 Python 环境未安装 `langgraph`/`langchain`/`langgraph-checkpoint-postgres`，PyPI 也不可达；需要先解决依赖来源）。
+2. 真实模型 provider（`DEEPSEEK_API_KEY` 等仍未配置）与结构化诊断、命令草案；mock 引擎只能验证链路，不能当作诊断。
+3. 普通 Chat 迁移到该服务并保持 `/api/chat` 兼容；Session 追问与历史输入展示。
+4. 更多竞争/崩溃注入组合（提交确认前后、导入前后、取消与迟到结果并发）。
 
 外部依赖交接清单：
 
@@ -189,4 +195,4 @@ PR5 停在只读分析与命令草案，无需提前部署执行 MCP、validator
 
 ## 7. 可以直接转交的上下文
 
-> 请先阅读 `docs/agent-handoff.md`、总体设计和实现计划，再根据我的新请求继续。当前本地 `dev` 已包含 PR1–PR4 与 PR5 的服务基础（以 `git log` 最新提交为准）；请重新检查 Git 状态。上下文 Worker 只做只读预填充，诊断为独立 KubernetesAgent 服务、每工单一个 Session；PR4 的 Outbox 仍为 `PENDING`，Dispatcher/Reconciler、`DIAGNOSING` 与真实模型诊断尚未完成。不要把 Demo、mock 引擎或旧 Chat 的内存状态当作已完成的自愈链路。
+> 请先阅读 `docs/agent-handoff.md`、总体设计和实现计划，再根据我的新请求继续。当前本地 `dev` 已包含 PR1–PR4 与 PR5 的只读闭环（以 `git log` 最新提交为准）；请重新检查 Git 状态。上下文 Worker 只做只读预填充，诊断为独立 KubernetesAgent 服务、每工单一个 Session；Outbox 由 Dispatcher 提交、Reconciler 导入，`DIAGNOSED` 已可达，但当前是 mock 引擎、未调用模型，也不产生命令草案。不要把 Demo、mock 结果或旧 Chat 的内存状态当作已完成的自愈链路。

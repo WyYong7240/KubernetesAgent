@@ -4,7 +4,7 @@
 
 ## 项目状态与交接入口
 
-截至 2026-10-21，工单系统已完成 PR1–PR4：事件接收、状态机、Worker 租约、工单工作台，以及真实只读上下文采集（MCP + Prometheus）与交接 Outbox；PR5 进行中（独立 Agent 服务、Session/Run 持久化与内部协议已交付，诊断仍为 mock 引擎）；PR6–PR12 待实施。下文原 Agent 功能介绍描述旧 Chat Demo，不代表工单自愈闭环已完成。
+截至 2026-10-21，工单系统已完成 PR1–PR4：事件接收、状态机、Worker 租约、工单工作台，以及真实只读上下文采集（MCP + Prometheus）与交接 Outbox；PR5 进行中（独立 Agent 服务、Session/Run 持久化、内部协议、Dispatcher/Reconciler、`DIAGNOSING` 与结果导入已交付，诊断仍为 mock 引擎）；PR6–PR12 待实施。下文原 Agent 功能介绍描述旧 Chat Demo，不代表工单自愈闭环已完成。
 
 - 接手开发先读：[Agent 交接说明](docs/agent-handoff.md)，包含架构边界、代码入口、提交基线、验证记录和 PR5 前置条件。
 - 总体设计：[自愈 Agent 设计](docs/self-healing-agent-design.md)。
@@ -144,7 +144,9 @@ python -m app.agent_service
 python -m app.agent_service.runner
 ```
 
-当前引擎为 `mock-deterministic`：只根据已采集证据生成带 `simulated: true` 的结构化摘要与证据引用，不调用模型、不推断根因、不产生命令草案，因此不能当作真实诊断。诊断图、LangGraph Checkpointer、真实模型、控制面 Dispatcher/Reconciler、`DIAGNOSING` 状态以及 Session/草案 UI 属于 PR5 剩余工作。内部接口可配置 `AGENT_SERVICE_INTERNAL_TOKEN`，未配置时仅用于本地开发。
+控制面 `python -m app.agent_gateway.dispatch` 负责两件事：按短租约领取 Outbox 并 HTTP 提交（成功则工单 `CONTEXT_READY → DIAGNOSING`），以及轮询结果、校验 `run_id/input_hash/context_hash/analysis_generation/context_version` 绑定后导入（成功则 `DIAGNOSING → DIAGNOSED`）。可重试错误按指数退避，永久错误把 Outbox 与工单同时置为失败；业务取消会把已提交的 Run 标记为取消并由 Dispatcher 补发取消请求。
+
+当前引擎为 `mock-deterministic`：只根据已采集证据生成带 `simulated: true` 的结构化摘要与证据引用，不调用模型、不推断根因、不产生命令草案，因此不能当作真实诊断。LangGraph 诊断图与 Checkpointer、真实模型、普通 Chat 迁移属于 PR5 剩余工作（当前环境无法安装 `langgraph`/`langchain`）。内部接口可配置 `AGENT_SERVICE_INTERNAL_TOKEN`，未配置时仅用于本地开发。
 
 ### PR4：真实只读上下文采集
 

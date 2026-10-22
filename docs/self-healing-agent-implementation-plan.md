@@ -245,29 +245,35 @@ Chat 改版交付会话列表、新对话提问卡片、设置面板、正文复
 
 ### 6.1 PR5 增量记录（2026-10-21，进行中）
 
-已交付独立 Agent 服务基础：`app/agent_service/`（配置、内部协议 API、Session/Run 仓储、运行租约与 Runner、确定性 mock 引擎）、迁移 `20261021_0004`（`agent_sessions`、`agent_messages`、`analysis_runs`）。服务与分析 Runner 分进程启动：
+已交付独立 Agent 服务与控制面交接：
+
+- `app/agent_service/`：配置、内部协议 API、Session/Run 仓储、运行租约与 Runner、确定性 mock 引擎；迁移 `20261021_0004`。
+- `app/agent_gateway/`：HTTP 网关客户端、Outbox Dispatcher 与 Reconciler；迁移 `20261021_0005` 新增 `DIAGNOSING`、分析审计与结果列。
+- 工作台新增“分析结果”页签，展示 Session/Run 绑定、诊断摘要、证据引用、命令草案与原始 JSON。
 
 ```powershell
 python -m app.agent_service          # 内部 API，默认 127.0.0.1:38900
-python -m app.agent_service.runner   # 后台分析 Runner（独立进程）
+python -m app.agent_service.runner   # 后台分析 Runner
+python -m app.agent_gateway.dispatch # Outbox Dispatcher + Reconciler
 ```
 
 | 检查 | 结果 | 范围 |
 | --- | --- | --- |
 | 内部协议 | `POST /internal/v1/analysis-runs` 持久化 Session+Run 后返回 202；相同 Run/输入幂等复用，相同 Run/不同输入 409；GET/Cancel 幂等，未知 Run 404 | 复用 `app/agent_gateway/contracts.py` 模型与哈希 |
-| 数据绑定 | 每张工单唯一 Session；Run 绑定 `run_id + analysis_generation + attempt_count + context_version/hash + input_hash`；`analysis_generation >= 1` | 迁移把 PR4 的首轮 generation 从 0 修正为 1 |
-| 会话串行 | 部分唯一索引保证每 Session 同时只有一个 `RUNNING`；不同 Session 可并行，跨 Session 的 Runner 竞争由 SKIP LOCKED 处理 | 真实 PostgreSQL 8 项测试 |
-| 运行恢复 | 运行租约、截止时间、取消标记与有界回收；迟到 Runner 不能覆盖已回收的 Run | 真实 PostgreSQL |
-| 跨进程联调 | PR4 Outbox 的 `AnalysisRequest` 原样 POST 到 38900 → 202 `QUEUED` → Runner → `SUCCEEDED`，13 项证据引用、`simulated=true`、无命令草案 | 真实上下文（41 Pod）+ mock 引擎，未调用模型 |
-| 全量回归 | 104 passed（含真实 PostgreSQL）；3 个配置测试仍因本机沙箱 tmp 写盘被拒而 error | PR1–PR4 回归通过 |
+| 数据绑定 | 每张工单唯一 Session；Run 绑定 `run_id + analysis_generation + attempt_count + context_version/hash + input_hash`；`analysis_generation >= 1` | 迁移把 PR4 首轮 generation 从 0 修正为 1 |
+| 会话串行 | 部分唯一索引保证每 Session 同时只有一个 `RUNNING`；不同 Session 可并行，跨 Session 竞争由 SKIP LOCKED 处理 | 真实 PostgreSQL 8 项测试 |
+| 提交交接 | Dispatcher 短租约领取 Outbox → HTTP 202 → Outbox `SUBMITTED`、工单 `CONTEXT_READY → DIAGNOSING`、记录 Session 绑定；可重试错误按指数退避，永久错误双写 `FAILED` | 真实 PostgreSQL 10 项测试 |
+| 结果导入 | Reconciler 轮询并按 `run_id/input_hash/context_hash/analysis_generation/context_version` 校验绑定，校验通过才 `DIAGNOSING → DIAGNOSED` 并保存不可变结果 | 陈旧/外来结果只标记 Outbox，不改业务状态 |
+| 取消 | 业务取消把 `PENDING/SUBMITTED` 行置 `CANCELED`；Dispatcher 补发 Agent 取消并记录 `cancel_sent_at`；迟到结果被忽略 | 真实 PostgreSQL |
+| 跨进程联调 | Outbox → Dispatcher → 38900 → Runner → Reconciler：工单 `DIAGNOSED`、Outbox `CONFIRMED`、Session 绑定、13 项证据引用、`simulated=true` | 真实上下文（41 Pod）+ mock 引擎，未调用模型 |
+| 全量回归 | 120 passed（含真实 PostgreSQL），无跳过/失败 | PR1–PR4 回归通过 |
 
 尚未完成（PR5 剩余）：
 
-- LangGraph 诊断/规划图与 PostgreSQL Checkpointer（当前环境未安装 `langgraph`/`langchain`，需先确认依赖与模型接入）。
+- LangGraph 诊断/规划图与 PostgreSQL Checkpointer（当前环境未安装 `langgraph`/`langchain`，且 PyPI 不可达）。
 - 真实模型 provider 与结构化诊断/命令草案；当前 mock 引擎明确标记 `simulated` 且不产生草案。
-- 控制面 Dispatcher/Reconciler、`DIAGNOSING` 状态迁移与结果导入。
-- 工单详情关联 Session、进度与草案展示；普通 Chat 迁移到该服务并保持 `/api/chat` 兼容。
-- 取消/重试与迟到确认、结果竞争的端到端竞争测试。
+- 普通 Chat 迁移到该服务并保持 `/api/chat` 兼容、Session 追问与历史输入展示。
+- 取消/重试与在途确认、结果的更多竞争与崩溃注入组合。
 
 ## 7. PR6：结构化 CommandPlan 与本地策略控制
 
