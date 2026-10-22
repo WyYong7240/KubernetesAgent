@@ -4,6 +4,7 @@ from typing import Any, Protocol
 
 from app.agent_service.config import AgentServiceSettings
 from app.agent_service.errors import ChatUnavailable
+from app.agent_service.llm_http import build_http_clients
 
 
 class ChatModel(Protocol):
@@ -36,6 +37,7 @@ class OpenAIChatModel:
         from langchain_openai import ChatOpenAI
 
         self.name = f"openai:{model_name}"
+        http_client, http_async_client = build_http_clients(base_url, timeout_seconds)
         self._chat = ChatOpenAI(
             model=model_name,
             base_url=base_url,
@@ -43,6 +45,8 @@ class OpenAIChatModel:
             temperature=0.2,
             timeout=timeout_seconds,
             max_retries=1,
+            http_client=http_client,
+            http_async_client=http_async_client,
         )
 
     async def reply(self, messages: list[dict[str, str]]) -> str:

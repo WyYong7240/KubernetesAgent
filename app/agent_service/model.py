@@ -4,6 +4,7 @@ import json
 from typing import Any, Awaitable, Callable, Protocol
 
 from app.agent_service.config import AgentServiceSettings
+from app.agent_service.llm_http import build_http_clients
 from app.agent_service.errors import DiagnosisModelError
 from app.agent_service.schemas import DiagnosisOutput, PlanOutput
 
@@ -129,6 +130,7 @@ class OpenAIDiagnosisModel:
         from langchain_openai import ChatOpenAI
 
         self.name = f"openai:{model_name}"
+        http_client, http_async_client = build_http_clients(base_url, timeout_seconds)
         chat = ChatOpenAI(
             model=model_name,
             base_url=base_url,
@@ -136,39 +138,51 @@ class OpenAIDiagnosisModel:
             temperature=0,
             timeout=timeout_seconds,
             max_retries=1,
+            http_client=http_client,
+            http_async_client=http_async_client,
         )
-        self._diagnose = chat.with_structured_output(DiagnosisOutput)
-        self._plan = chat.with_structured_output(PlanOutput)
+        # DeepSeek/OpenAI-compatible endpoints reject json_schema response_format;
+        # json_mode plus an explicit schema keeps structured output portable.
+        self._diagnose = chat.with_structured_output(DiagnosisOutput, method="json_mode")
+        self._plan = chat.with_structured_output(PlanOutput, method="json_mode")
 
     @staticmethod
-    def _messages(snapshot: dict[str, Any]) -> list[dict[str, str]]:
+    def _messages(snapshot: dict[str, Any], schema: type) -> list[dict[str, str]]:
+        instruction = (
+            "你是 Kubernetes 只读诊断助手。只依据给出的证据判断，证据不足时写入 "
+            "missing_information，不得编造；不要输出执行写入的命令。"
+            "只输出 JSON，不要 Markdown 代码块或解释。JSON 必须符合以下 schema：\n"
+            + json.dumps(schema.model_json_schema(), ensure_ascii=False)
+        )
         return [
-            {
-                "role": "system",
-                "content": (
-                    "你是 Kubernetes 只读诊断助手。只依据给出的证据判断，证据不足时写入 "
-                    "missing_information，不得编造；不要输出执行写入的命令。"
-                ),
-            },
+            {"role": "system", "content": instruction},
             {
                 "role": "user",
-                "content": "故障证据快照：\n" + json.dumps(compact_snapshot(snapshot), ensure_ascii=False),
+                "content": "故障证据快照（JSON）：\n"
+                + json.dumps(compact_snapshot(snapshot), ensure_ascii=False),
             },
         ]
 
     async def diagnose(self, snapshot: dict[str, Any]) -> DiagnosisOutput:
-        return await invoke_with_repair(self._diagnose.ainvoke, self._messages(snapshot))
+        messages = self._messages(snapshot, DiagnosisOutput)
+        result = await invoke_with_repair(self._diagnose.ainvoke, messages)
+        if isinstance(result, DiagnosisOutput):
+            return result
+        return DiagnosisOutput.model_validate(result)
 
     async def plan(self, snapshot: dict[str, Any], diagnosis: DiagnosisOutput) -> PlanOutput:
-        messages = self._messages(snapshot) + [
+        messages = self._messages(snapshot, PlanOutput) + [
             {
                 "role": "user",
-                "content": "已得诊断：\n"
+                "content": "已得诊断（JSON）：\n"
                 + diagnosis.model_dump_json()
-                + "\n请只给出只读 kubectl 草案（get/describe/logs/top/rollout），没有把握就返回空列表。",
+                + "\n请只给出只读 kubectl 草案（get/describe/logs/top/rollout），没有把握就返回空列表。只输出 JSON。",
             }
         ]
-        return await invoke_with_repair(self._plan.ainvoke, messages)
+        result = await invoke_with_repair(self._plan.ainvoke, messages)
+        if isinstance(result, PlanOutput):
+            return result
+        return PlanOutput.model_validate(result)
 
 
 def build_model(settings: AgentServiceSettings) -> DiagnosisModel:
