@@ -78,6 +78,7 @@ class ContextQueue:
             return ContextClaim(
                 order.id, self.owner, order.lease_generation, self.handler_key, self.queue_name,
                 order.attempt_count, order.auto_retry_count, now, order.processing_deadline_at, payloads,
+                order.analysis_generation,
             )
 
     def _fence(self, claim: ContextClaim) -> tuple[Any, ...]:

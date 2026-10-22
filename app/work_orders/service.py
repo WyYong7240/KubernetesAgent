@@ -7,15 +7,15 @@ import re
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, func, select, true
+from sqlalchemy import Select, func, select, true, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.audit.service import append_audit_event
-from app.db.models import RootCauseEvent, WorkOrder
+from app.db.models import AgentAnalysisRequest, RootCauseEvent, WorkOrder
 from app.models.api import RootCauseEventCreate
-from app.models.enums import AuditEventType, AutomationMode, WorkOrderStatus
+from app.models.enums import AnalysisRequestStatus, AuditEventType, AutomationMode, WorkOrderStatus
 from app.work_orders.transitions import InvalidStateTransition, ensure_transition
 
 SENSITIVE_KEY = re.compile(r"(?:api[-_]?key|authorization|password|secret|token)", re.IGNORECASE)
@@ -140,6 +140,8 @@ class WorkOrderService:
             .options(
                 selectinload(WorkOrder.root_cause_events),
                 selectinload(WorkOrder.audit_events),
+                selectinload(WorkOrder.fault_contexts),
+                selectinload(WorkOrder.analysis_requests),
             )
             .where(WorkOrder.id == work_order_id)
         )
@@ -233,6 +235,8 @@ class WorkOrderService:
             if target is WorkOrderStatus.CANCELED:
                 self.clear_context_lease(work_order)
                 work_order.next_run_at = None
+                # A handover intent that was never dispatched must not reach the Agent service.
+                await self._invalidate_pending_requests(work_order.id, code="work_order_canceled")
             await self.session.flush()
         return work_order
 
@@ -270,9 +274,33 @@ class WorkOrderService:
             if increment_attempt:
                 work_order.attempt_count += 1
                 work_order.auto_retry_count = 0
+                work_order.analysis_generation += 1
                 work_order.last_error_code = None
+                # Old handover bindings belong to the previous round and must not be dispatched.
+                await self._invalidate_pending_requests(
+                    work_order.id, code="superseded_by_retry", superseded=True
+                )
             await self.session.flush()
         return work_order
+
+    async def _invalidate_pending_requests(
+        self, work_order_id: UUID, *, code: str, superseded: bool = False
+    ) -> None:
+        await self.session.execute(
+            update(AgentAnalysisRequest)
+            .where(
+                AgentAnalysisRequest.work_order_id == work_order_id,
+                AgentAnalysisRequest.status == AnalysisRequestStatus.PENDING,
+            )
+            .values(
+                status=(
+                    AnalysisRequestStatus.FAILED if superseded else AnalysisRequestStatus.CANCELED
+                ),
+                last_error_code=code,
+                lease_owner=None,
+                lease_expires_at=None,
+            )
+        )
 
     async def _get_work_order_for_update(self, work_order_id: UUID) -> WorkOrder:
         work_order = await self.session.scalar(

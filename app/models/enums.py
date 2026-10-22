@@ -30,6 +30,23 @@ class WorkOrderStatus(StrEnum):
     CANCELED = "CANCELED"
 
 
+class ContextCompleteness(StrEnum):
+    """Whether every configured evidence source produced usable data."""
+
+    COMPLETE = "complete"
+    PARTIAL = "partial"
+
+
+class AnalysisRequestStatus(StrEnum):
+    """Control-plane Outbox state; PR5 dispatches and confirms these rows."""
+
+    PENDING = "PENDING"
+    SUBMITTED = "SUBMITTED"
+    CONFIRMED = "CONFIRMED"
+    FAILED = "FAILED"
+    CANCELED = "CANCELED"
+
+
 class AuditEventType(StrEnum):
     WORK_ORDER_CREATED = "work_order.created"
     ROOT_CAUSE_EVENT_RECEIVED = "root_cause_event.received"
@@ -43,3 +60,4 @@ class AuditEventType(StrEnum):
     AUTO_RETRY_SCHEDULED = "worker.retry_scheduled"
     WORKER_FAILED = "worker.failed"
     DEMO_COMPLETED = "worker.demo_completed"
+    CONTEXT_COLLECTED = "context.collected"

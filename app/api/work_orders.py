@@ -9,7 +9,10 @@ from app.api.dependencies import verify_dagger_signature
 from app.db.models import WorkOrder
 from app.db.session import get_session
 from app.models.api import (
+    AnalysisRequestResponse,
     AuditEventResponse,
+    FaultContextEvidenceResponse,
+    FaultContextResponse,
     RootCauseEventCreate,
     RootCauseEventDetailResponse,
     RootCauseEventReceipt,
@@ -34,6 +37,7 @@ def work_order_response(work_order: WorkOrder) -> WorkOrderResponse:
         priority=work_order.priority,
         attempt_count=work_order.attempt_count,
         auto_retry_count=work_order.auto_retry_count,
+        analysis_generation=work_order.analysis_generation,
         next_run_at=work_order.next_run_at,
         lease_owner=work_order.lease_owner,
         lease_expires_at=work_order.lease_expires_at,
@@ -77,6 +81,55 @@ def detail_response(work_order: WorkOrder) -> WorkOrderDetailResponse:
             )
             for event in sorted(work_order.audit_events, key=lambda item: (item.created_at, item.id))
         ],
+        context=context_response(work_order),
+        analysis_request=analysis_request_response(work_order),
+    )
+
+
+def context_response(work_order: WorkOrder) -> FaultContextResponse | None:
+    contexts = sorted(work_order.fault_contexts, key=lambda item: item.version)
+    if not contexts:
+        return None
+    context = contexts[-1]
+    return FaultContextResponse(
+        id=context.id,
+        version=context.version,
+        completeness=context.completeness,
+        collector_version=context.collector_version,
+        collected_at=context.collected_at,
+        context_hash=context.context_hash,
+        cluster=context.cluster,
+        namespace=context.namespace,
+        workload={
+            "kind": context.workload_kind,
+            "name": context.workload_name,
+            "uid": context.workload_uid,
+            "resource_version": context.workload_resource_version,
+        },
+        payload=context.payload,
+        evidence=[FaultContextEvidenceResponse(**item) for item in context.evidence],
+        errors=context.errors,
+    )
+
+
+def analysis_request_response(work_order: WorkOrder) -> AnalysisRequestResponse | None:
+    requests = sorted(work_order.analysis_requests, key=lambda item: (item.created_at, item.id))
+    if not requests:
+        return None
+    request = requests[-1]
+    return AnalysisRequestResponse(
+        id=request.id,
+        run_id=request.run_id,
+        status=request.status,
+        attempt_count=request.attempt_count,
+        analysis_generation=request.analysis_generation,
+        context_version=request.context_version,
+        context_hash=request.context_hash,
+        input_hash=request.input_hash,
+        dispatch_attempts=request.dispatch_attempts,
+        last_error_code=request.last_error_code,
+        agent_session_id=request.agent_session_id,
+        created_at=request.created_at,
     )
 
 

@@ -24,6 +24,7 @@ class ContextClaim:
     database_time: datetime
     deadline: datetime
     event_payloads: tuple[dict[str, Any], ...]
+    analysis_generation: int = 0
 
 
 class PreparedContext(Protocol):

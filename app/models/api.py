@@ -6,7 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.models.enums import AutomationMode, WorkOrderStatus
+from app.models.enums import AnalysisRequestStatus, AutomationMode, ContextCompleteness, WorkOrderStatus
 
 
 class WorkloadRef(BaseModel):
@@ -108,6 +108,7 @@ class WorkOrderResponse(BaseModel):
     priority: int
     attempt_count: int
     auto_retry_count: int = Field(description="Automatic context retries in the current manual attempt")
+    analysis_generation: int = Field(default=0, description="Increments on every manual retry or re-analysis")
     next_run_at: datetime | None
     lease_owner: str | None
     lease_expires_at: datetime | None
@@ -147,6 +148,49 @@ class WorkOrderActionRequest(BaseModel):
         return value
 
 
+class FaultContextEvidenceResponse(BaseModel):
+    id: str
+    source: str
+    operation: str
+    status: str
+    duration_ms: int
+    bytes: int
+    error_code: str | None = None
+    note: str | None = None
+
+
+class FaultContextResponse(BaseModel):
+    id: UUID
+    version: int
+    completeness: ContextCompleteness
+    collector_version: str
+    collected_at: datetime
+    context_hash: str
+    cluster: str
+    namespace: str
+    workload: dict[str, Any]
+    payload: dict[str, Any]
+    evidence: list[FaultContextEvidenceResponse]
+    errors: list[dict[str, Any]]
+
+
+class AnalysisRequestResponse(BaseModel):
+    id: UUID
+    run_id: UUID
+    status: AnalysisRequestStatus
+    attempt_count: int
+    analysis_generation: int
+    context_version: int
+    context_hash: str
+    input_hash: str
+    dispatch_attempts: int
+    last_error_code: str | None
+    agent_session_id: str | None
+    created_at: datetime
+
+
 class WorkOrderDetailResponse(WorkOrderResponse):
     root_cause_events: list[RootCauseEventDetailResponse]
     audit_events: list[AuditEventResponse]
+    context: FaultContextResponse | None = None
+    analysis_request: AnalysisRequestResponse | None = None
