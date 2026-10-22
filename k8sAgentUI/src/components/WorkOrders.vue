@@ -603,7 +603,7 @@ onUnmounted(() => {
                   :name="
                     action === 'trigger'
                       ? 'play'
-                      : action === 'retry'
+                      : action === 'retry' || action === 'reanalyze'
                         ? 'refresh'
                         : 'close'
                   "
@@ -1281,7 +1281,9 @@ onUnmounted(() => {
           {{
             modal.action === "cancel"
               ? "取消请求将由后端按当前处理阶段校验，并保留审计记录。"
-              : "本次操作将工单加入上下文处理队列，并记录操作原因。"
+              : modal.action === "reanalyze"
+                ? "将使用已选上下文创建新的分析 Run；旧诊断保留为历史，不再作为当前结果。"
+                : "本次操作将工单加入上下文处理队列，并记录操作原因。"
           }}
         </p>
         <div class="dialog-order">

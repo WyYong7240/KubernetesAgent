@@ -4,6 +4,7 @@ export const statuses = {
   QUEUED: ["等待领取", "blue"],
   PROCESSING: ["上下文处理中", "blue"],
   CONTEXT_READY: ["上下文已就绪", "teal"],
+  DIAGNOSING: ["分析中", "blue"],
   DIAGNOSED: ["诊断已完成", "teal"],
   PLAN_READY: ["计划已就绪", "teal"],
   SANDBOX_PASSED: ["沙箱已通过", "teal"],
@@ -28,6 +29,7 @@ export const modes = {
 export const actions = {
   trigger: "触发处理",
   retry: "重新处理",
+  reanalyze: "重新分析",
   cancel: "取消工单",
 };
 export const auditLabels = {
@@ -43,6 +45,12 @@ export const auditLabels = {
   "worker.retry_scheduled": "安排自动重试",
   "worker.failed": "Worker 处理失败",
   "worker.demo_completed": "演示任务完成",
+  "context.collected": "采集故障上下文",
+  "analysis.submitted": "提交分析任务",
+  "analysis.completed": "导入分析结果",
+  "analysis.failed": "分析失败",
+  "analysis.canceled": "分析已取消",
+  "analysis.reanalysis_requested": "请求重新分析",
 };
 export const statusLabel = (value) =>
   statuses[value]?.[0] || value || "未知状态";

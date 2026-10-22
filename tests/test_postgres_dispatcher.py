@@ -354,3 +354,49 @@ async def test_analysis_timeout_fails_work_order(database):
     assert row.status is AnalysisRequestStatus.FAILED
     assert row.last_error_code == "analysis_timeout"
     assert (await order(database, order_id)).status is WorkOrderStatus.FAILED
+
+async def test_crash_after_agent_accepts_retries_same_run_id(database):
+    order_id = await seed_context(database)
+    gateway = FakeGateway()
+    dispatcher = AnalysisDispatcher(database[0], owner="dispatcher-a", settings=DISPATCH, gateway=gateway)
+
+    # Simulate a process crash after the service accepted the run but before finalization.
+    claim = await dispatcher._claim(AnalysisRequestStatus.PENDING)
+    assert claim is not None
+    await gateway.submit(AnalysisRequest.model_validate(claim.input_payload))
+    async with database[0].begin() as session:
+        await session.execute(
+            update(AgentAnalysisRequest).values(lease_owner=None, lease_expires_at=None)
+        )
+
+    assert await dispatcher.dispatch_once() is True
+    assert len(gateway.submitted) == 2
+    assert gateway.submitted[0].run_id == gateway.submitted[1].run_id
+    assert (await outbox(database)).status is AnalysisRequestStatus.SUBMITTED
+    assert (await order(database, order_id)).status is WorkOrderStatus.DIAGNOSING
+
+
+async def test_crash_after_result_fetch_imports_exactly_once(database):
+    order_id = await seed_context(database)
+    gateway = FakeGateway()
+    dispatcher = AnalysisDispatcher(database[0], owner="dispatcher-a", settings=DISPATCH, gateway=gateway)
+    assert await dispatcher.dispatch_once() is True
+    row = await outbox(database)
+    result = await MockDiagnosisEngine().run(AnalysisRequest.model_validate(row.input_payload))
+    gateway.snapshot = make_snapshot(row, state=AnalysisState.SUCCEEDED, result=result)
+
+    # Simulate a crash between the GET and the import transaction.
+    claim = await dispatcher._claim(AnalysisRequestStatus.SUBMITTED)
+    assert claim is not None
+    await gateway.get(claim.run_id)
+    async with database[0].begin() as session:
+        await session.execute(
+            update(AgentAnalysisRequest).values(lease_owner=None, lease_expires_at=None)
+        )
+
+    assert await dispatcher.reconcile_once() is True
+    assert await dispatcher.reconcile_once() is False
+    stored = await order(database, order_id)
+    assert stored.status is WorkOrderStatus.DIAGNOSED
+    completed = [event for event in stored.audit_events if event.event_type is AuditEventType.ANALYSIS_COMPLETED]
+    assert len(completed) == 1
