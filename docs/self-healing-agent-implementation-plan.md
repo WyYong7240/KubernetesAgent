@@ -278,7 +278,10 @@ python -m app.agent_gateway.dispatch # Outbox Dispatcher + Reconciler
 | LangGraph 图 | `diagnose → plan → finalize`，模型只填严格 schema；非只读 kubectl 草案在落库前被拒绝 | 图与草案校验测试 |
 | Checkpointer | `AsyncPostgresSaver` 以 `session_id:run_id` 为线程持久化，测试使用独立 schema；Runner 重启可恢复同一线程 | 真实 PostgreSQL 测试 |
 | 图端到端 | 真实 MCP/Prometheus 上下文 → Dispatcher → LangGraph（recorded 模型）→ Reconciler：`DIAGNOSED`、`engine=langgraph`、13 项证据、0 草案 | 真实服务演练 |
-| 全量回归 | 150 passed（含真实 PostgreSQL），无跳过/失败 | PR1–PR4 回归通过 |
+| 模型输出约束 | 结构化输出失败只修复一次，随后 `model_output_invalid`；超时记 `model_timeout`；诊断/草案引用不存在证据记 `invalid_evidence`；非只读草案记 `invalid_draft` | 图与 Runner 测试 |
+| Checkpoint 恢复 | 中断后 `ainvoke(None)` 从检查点继续，不重复执行诊断节点 | 图测试 |
+| 版本记录 | 结果写入 `model` 与 `prompt_version=pr5-1`，与输入绑定一起持久化 | 图测试 |
+| 全量回归 | 155 passed（含真实 PostgreSQL），无跳过/失败 | PR1–PR4 回归通过 |
 
 尚未完成（PR5 剩余）：
 

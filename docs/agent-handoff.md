@@ -103,6 +103,7 @@ CONTEXT_READY → Dispatcher 提交 → DIAGNOSING → Agent Runner（mock）→
 | `8345114` | PR5 并发交接/导入与取消补发测试 |
 | `300fe5c` | PR5 LangGraph 诊断图与 PostgreSQL Checkpointer |
 | `6457c42` | PR5 图、草案拒绝与 Checkpointer 测试 |
+| `771588c` | PR5 模型修复上限、证据引用校验与版本记录 |
 
 | 路径 | 接手时关注点 |
 | --- | --- |
@@ -164,7 +165,7 @@ npm run dev
 | 2026-10-21 Chat 改版 | 前端构建、桌面/手机/默认窗口、消息/配置/草稿/导出、HTML 净化及 Enter/IME 检查通过；同样未调用真实模型/MCP，未实际保存 PDF |
 | 2026-10-21 文档同步 | 核对代码入口、Git 基线、迁移文件与文档链接；未重新执行上述代码验收 |
 | 2026-10-21 PR4 | 真实 MCP/Prometheus 只读联调通过；事件→`CONTEXT_READY` 端到端成功（context v1 complete、41 Pod、6 组指标、121 点）；真实 PostgreSQL 9 项 PR4 测试通过；全量 89 passed；前端构建通过（JS 340.61 kB） |
-| 2026-10-21 PR5（进行中） | 内部协议与运行租约；Outbox → Dispatcher → 38900 → Runner → Reconciler 跨进程联调：`DIAGNOSED`、Outbox `CONFIRMED`、13 项证据引用；显式重新分析第二轮（generation 2）→ 再次 `DIAGNOSED`，旧结果保留；真实 PostgreSQL 28 项 PR5 测试（含 2 项崩溃窗口）；全量 144 passed；headless Chrome 浏览器验收与真实服务取消演练通过；LangGraph(recorded) + Checkpointer 真实图端到端 `DIAGNOSED`；全量 150 passed |
+| 2026-10-21 PR5（进行中） | 内部协议与运行租约；Outbox → Dispatcher → 38900 → Runner → Reconciler 跨进程联调：`DIAGNOSED`、Outbox `CONFIRMED`、13 项证据引用；显式重新分析第二轮（generation 2）→ 再次 `DIAGNOSED`，旧结果保留；真实 PostgreSQL 28 项 PR5 测试（含 2 项崩溃窗口）；全量 144 passed；headless Chrome 浏览器验收与真实服务取消演练通过；LangGraph(recorded) + Checkpointer 真实图端到端 `DIAGNOSED`；模型输出有界修复、证据引用校验与 `prompt_version` 记录；全量 155 passed |
 
 常用复验命令：
 

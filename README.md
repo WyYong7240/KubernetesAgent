@@ -152,7 +152,7 @@ $env:AGENT_SERVICE_MODEL = 'recorded'   # 不调用模型；真实模型改为 o
 python -m app.agent_service.runner
 ```
 
-- 图结构为 `evidence → diagnose → plan → finalize`，模型只能填写严格 schema；任何非只读 kubectl 草案都会在落库前被拒绝。
+- 图结构为 `evidence → diagnose → plan → finalize`，模型只能填写严格 schema；任何非只读 kubectl 草案都会在落库前被拒绝。结构化输出失败只修复一次（`model_output_invalid`），超时记 `model_timeout`，引用不存在证据记 `invalid_evidence`；结果记录 `model` 与 `prompt_version`。
 - Checkpointer 使用 `langgraph-checkpoint-postgres`（psycopg），默认由 `DATABASE_URL` 推导出 `postgresql://` DSN，首次运行自动创建 `checkpoint*` 表；Windows 下 Runner 会自动切换到 `SelectorEventLoop`（psycopg async 不支持 Proactor）。
 - `recorded` 模型是确定性替身：结果标记 `simulated`、不产生命令草案，只能验证链路；配置 `AGENT_MODEL_NAME` / `AGENT_MODEL_BASE_URL` / `AGENT_MODEL_API_KEY`（或 `DEEPSEEK_*`）后设 `AGENT_SERVICE_MODEL=openai` 才做真实诊断。
 
