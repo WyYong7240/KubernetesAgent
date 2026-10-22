@@ -102,6 +102,8 @@ class FakeGateway:
         self.snapshot: AnalysisSnapshot | None = None
         self.canceled: list[UUID] = []
         self.cancel_error: Exception | None = None
+        self.session_payload: dict = {"messages": [], "runs": []}
+        self.requested_session: UUID | None = None
 
     async def close(self) -> None:
         return None
@@ -126,6 +128,10 @@ class FakeGateway:
         self.canceled.append(run_id)
         assert self.snapshot is not None
         return self.snapshot
+
+    async def session_view(self, session_id: UUID) -> dict:
+        self.requested_session = session_id
+        return self.session_payload
 
 
 async def seed_context(database) -> UUID:
@@ -408,3 +414,41 @@ async def test_crash_after_result_fetch_imports_exactly_once(database):
     assert stored.status is WorkOrderStatus.DIAGNOSED
     completed = [event for event in stored.audit_events if event.event_type is AuditEventType.ANALYSIS_COMPLETED]
     assert len(completed) == 1
+
+async def test_control_plane_reads_session_history_through_the_gateway(database):
+    order_id = await seed_context(database)
+    gateway = FakeGateway()
+    dispatcher = AnalysisDispatcher(database[0], owner="dispatcher-a", settings=DISPATCH, gateway=gateway)
+    assert await dispatcher.dispatch_once() is True
+    row = await outbox(database)
+    result = await MockDiagnosisEngine().run(AnalysisRequest.model_validate(row.input_payload))
+    gateway.snapshot = make_snapshot(row, state=AnalysisState.SUCCEEDED, result=result)
+    assert await dispatcher.reconcile_once() is True
+
+    gateway.session_payload = {
+        "messages": [
+            {"role": "assistant", "content": "simulated summary", "run_id": str(row.run_id), "sequence": 1, "created_at": "2026-10-21T12:00:00Z"}
+        ],
+        "runs": [
+            {"run_id": str(row.run_id), "status": "SUCCEEDED", "attempts": 1, "context_version": 1, "created_at": "2026-10-21T12:00:00Z", "finished_at": "2026-10-21T12:00:01Z", "result_version": 1, "error_code": None}
+        ],
+    }
+    from app.work_orders.session_view import load_work_order_session
+
+    async with database[0]() as session:
+        payload = await load_work_order_session(session, order_id, gateway)
+    assert payload["agent_session_id"] == str(gateway.session_id)
+    assert gateway.requested_session == gateway.session_id
+    assert payload["messages"][0]["content"] == "simulated summary"
+    assert payload["runs"][0]["status"] == "SUCCEEDED"
+
+
+async def test_session_view_requires_a_bound_agent_session(database):
+    order_id = await seed_context(database)
+    gateway = FakeGateway()
+    from app.work_orders.session_view import load_work_order_session
+    from app.work_orders.service import WorkOrderStateError
+
+    async with database[0]() as session:
+        with pytest.raises(WorkOrderStateError):
+            await load_work_order_session(session, order_id, gateway)

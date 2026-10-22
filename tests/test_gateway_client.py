@@ -130,3 +130,36 @@ async def test_get_and_cancel_parse_snapshots():
     assert fetched.state is AnalysisState.CANCELED
     assert canceled.error_code == "canceled_before_start"
     await client.close()
+
+async def test_session_view_parses_history_and_maps_404():
+    session_id = uuid4()
+    payload = {
+        "session_id": str(session_id),
+        "session_type": "work_order",
+        "work_order_id": str(uuid4()),
+        "created_at": "2026-10-21T12:00:00Z",
+        "messages": [
+            {"role": "assistant", "content": "simulated summary", "run_id": None, "sequence": 1, "created_at": "2026-10-21T12:00:00Z"}
+        ],
+        "runs": [
+            {"run_id": str(uuid4()), "status": "SUCCEEDED", "attempts": 1, "context_version": 1, "created_at": "2026-10-21T12:00:00Z", "finished_at": "2026-10-21T12:00:01Z", "result_version": 1, "error_code": None}
+        ],
+    }
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert req.url.path == f"/internal/v1/sessions/{session_id}"
+        return httpx.Response(200, json=payload)
+
+    client = gateway(handler)
+    view = await client.session_view(session_id)
+    assert view["messages"][0]["content"] == "simulated summary"
+    assert view["runs"][0]["status"] == "SUCCEEDED"
+    await client.close()
+
+    def missing(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"detail": "not found"})
+
+    client = gateway(missing)
+    with pytest.raises(AnalysisRunNotFoundError):
+        await client.session_view(uuid4())
+    await client.close()
