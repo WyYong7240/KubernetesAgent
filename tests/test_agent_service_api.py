@@ -179,3 +179,70 @@ async def test_oversized_input_is_rejected():
         response = await client.post("/internal/v1/analysis-runs", json=request.model_dump(mode="json"))
     assert response.status_code == 413
     await engine.dispose()
+
+async def test_queue_cap_rejects_new_runs_but_allows_idempotent_replay():
+    engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    settings = AgentServiceSettings(database_url="sqlite+aiosqlite://", max_queued_runs=1)
+    app = create_app(settings)
+    app.state.agent_settings = settings
+    app.state.session_factory = sessions
+    transport = httpx.ASGITransport(app=app)
+    first = make_request()
+    async with httpx.AsyncClient(transport=transport, base_url="http://agent") as client:
+        assert (
+            await client.post("/internal/v1/analysis-runs", json=first.model_dump(mode="json"))
+        ).status_code == 202
+        rejected = await client.post(
+            "/internal/v1/analysis-runs", json=make_request().model_dump(mode="json")
+        )
+        assert rejected.status_code == 429
+        assert rejected.headers.get("retry-after") == "5"
+        replay = await client.post("/internal/v1/analysis-runs", json=first.model_dump(mode="json"))
+        assert replay.status_code == 202
+    await engine.dispose()
+
+
+async def test_concurrent_run_cap_serializes_across_sessions():
+    """Capacity is enforced by the runner; the API only caps queued runs."""
+    from app.agent_service.config import AgentServiceSettings as Settings
+    from app.agent_service.runner import AnalysisRunner
+    from app.agent_service.service import submit_run
+
+    engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    settings = Settings(
+        database_url="sqlite+aiosqlite://", lease_seconds=5, max_run_seconds=10, max_concurrent_runs=1
+    )
+    for _ in range(2):
+        request = make_request()
+        async with sessions.begin() as session:
+            await submit_run(session, request)
+    runner = AnalysisRunner(sessions, owner="runner-a", settings=settings)
+    first_claim = await runner.claim()
+    assert first_claim is not None
+    assert await runner.claim() is None
+    await engine.dispose()
+
+async def test_session_view_lists_messages_and_runs(agent):
+    client, _, _ = agent
+    request = make_request()
+    receipt = await client.post("/internal/v1/analysis-runs", json=request.model_dump(mode="json"))
+    session_id = receipt.json()["session_id"]
+
+    view = await client.get(f"/internal/v1/sessions/{session_id}")
+    assert view.status_code == 200
+    body = view.json()
+    assert body["session_type"] == "work_order"
+    assert body["work_order_id"] == str(request.work_order_id)
+    assert [run["status"] for run in body["runs"]] == ["QUEUED"]
+    assert body["messages"] == []
+
+    missing = await client.get(f"/internal/v1/sessions/{uuid4()}")
+    assert missing.status_code == 404
+    invalid = await client.get("/internal/v1/sessions/not-a-uuid")
+    assert invalid.status_code == 404

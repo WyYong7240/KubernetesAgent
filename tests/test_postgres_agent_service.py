@@ -264,3 +264,55 @@ async def test_snapshot_reports_simulation_flags(database):
     assert stored_run.result["diagnosis"]["missing_information"] == ["trace"]
     state = AnalysisState(stored_run.status.value)
     assert state is AnalysisState.SUCCEEDED
+
+async def test_global_concurrency_cap_limits_claims(database):
+    await submit(database)
+    await submit(database)
+    limited = settings(max_concurrent_runs=1, lease_seconds=5, max_run_seconds=30)
+    runner = AnalysisRunner(database[0], owner="runner-a", settings=limited)
+
+    claim = await runner.claim()
+    assert claim is not None
+    # A different session is ready, but the global slot is taken.
+    assert await runner.claim() is None
+
+    from app.agent_service.engine import MockDiagnosisEngine
+
+    result = await MockDiagnosisEngine().run(AnalysisRequest.model_validate(claim.input_request))
+    await runner._complete(claim, result=result)
+    assert await runner.claim() is not None
+
+
+async def test_slow_engine_times_out_and_fails_the_run(database):
+    _, run, _ = await submit(database)
+
+    class SlowEngine:
+        name = "slow-test"
+
+        async def run(self, request):
+            await asyncio.sleep(2)
+            raise AssertionError("unreachable")
+
+    bounded = settings(lease_seconds=0.1, max_run_seconds=0.3, max_attempts=1)
+    runner = AnalysisRunner(database[0], owner="slow-runner", settings=bounded, engine=SlowEngine())
+    assert await runner.run_once() is True
+    stored_run = await stored(database, run.id)
+    assert stored_run.status is AnalysisRunStatus.FAILED
+    assert stored_run.error_code == "run_timeout"
+
+async def test_completed_run_appears_in_session_view(database):
+    _, run, agent_session = await submit(database)
+    runner = AnalysisRunner(database[0], owner="runner-a", settings=settings())
+    assert await runner.run_once() is True
+
+    from app.agent_service.service import load_session_view
+
+    async with database[0]() as session:
+        stored_session, messages, runs = await load_session_view(session, agent_session.id)
+    assert stored_session.id == agent_session.id
+    assert len(messages) == 1
+    assert messages[0].role.value == "assistant"
+    assert messages[0].run_id == run.id
+    assert len(runs) == 1
+    assert runs[0].status is AnalysisRunStatus.SUCCEEDED
+    assert runs[0].output_version == 1
