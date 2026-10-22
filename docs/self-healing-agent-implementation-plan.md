@@ -4,7 +4,7 @@
 >
 > 设计基线：[self-healing-agent-design.md](self-healing-agent-design.md)
 >
-> 状态：PR1–PR4 已完成并验证；PR5 进行中（服务基础、内部协议与运行租约已交付）；PR6–PR12 为待实施计划。PR 编号是项目交付序号，不是 GitHub Pull Request 编号。
+> 状态：PR1–PR4 已完成并验证；PR5 进行中（服务、协议、运行租约、Dispatcher/Reconciler、UI、LangGraph 图与 Checkpointer 已交付，真实模型待配置 key）；PR6–PR12 为待实施计划。PR 编号是项目交付序号，不是 GitHub Pull Request 编号。
 
 交接入口：[Agent 交接说明](agent-handoff.md)。当前本地 `dev` 已包含 PR5 的部分提交；PR4 验证记录见第 5.1 节，PR5 增量记录见第 6.1 节。
 
@@ -275,14 +275,17 @@ python -m app.agent_gateway.dispatch # Outbox Dispatcher + Reconciler
 | 浏览器验收 | 真实 API + Agent 服务 + Vite 下用 headless Chrome 打开 `?tab=analysis` / `?tab=context`：诊断、证据表、Session 两条 Run 与消息均来自真实数据；修复了页头“采集/诊断待接入”的过期标识 | 1440px 截图见 `docs/images/pr5-analysis.png`、`pr5-context.png` |
 | 并发交接 | 双 Dispatcher 同时领取同一 Outbox 行只提交一次；双 Reconciler 同时导入只落一次结果与一条完成审计 | 真实 PostgreSQL 竞争测试 |
 | 真实取消 | 真实 Agent 服务：`DIAGNOSING` → 业务取消 → Outbox `CANCELED` → 补发取消 → Agent Run `CANCELED`（`canceled_before_start`） | 端到端演练 |
-| 全量回归 | 144 passed（含真实 PostgreSQL），无跳过/失败 | PR1–PR4 回归通过 |
+| LangGraph 图 | `diagnose → plan → finalize`，模型只填严格 schema；非只读 kubectl 草案在落库前被拒绝 | 图与草案校验测试 |
+| Checkpointer | `AsyncPostgresSaver` 以 `session_id:run_id` 为线程持久化，测试使用独立 schema；Runner 重启可恢复同一线程 | 真实 PostgreSQL 测试 |
+| 图端到端 | 真实 MCP/Prometheus 上下文 → Dispatcher → LangGraph（recorded 模型）→ Reconciler：`DIAGNOSED`、`engine=langgraph`、13 项证据、0 草案 | 真实服务演练 |
+| 全量回归 | 150 passed（含真实 PostgreSQL），无跳过/失败 | PR1–PR4 回归通过 |
 
 尚未完成（PR5 剩余）：
 
-- LangGraph 诊断/规划图与 PostgreSQL Checkpointer（当前环境未安装 `langgraph`/`langchain`，且 PyPI 不可达）。
-- 真实模型 provider 与结构化诊断/命令草案；当前 mock 引擎明确标记 `simulated` 且不产生草案。
+- 真实模型验收：配置 `AGENT_MODEL_*`/`DEEPSEEK_*` 后把 `AGENT_SERVICE_MODEL` 切到 `openai`，验证结构化诊断与草案质量（当前默认 recorded 模型，结果标记 `simulated`）。
+- 普通 Chat 迁移到该服务并保持 `/api/chat` 兼容。
 - 普通 Chat 迁移到该服务并保持 `/api/chat` 兼容、Session 追问与历史输入展示。
-- 更多并发组合（取消与导入同时发生、双 Dispatcher 竞争）以及真实模型的输出质量验收。
+- 更多并发组合（取消与导入同时发生）与真实模型输出的质量验收。
 
 ## 7. PR6：结构化 CommandPlan 与本地策略控制
 

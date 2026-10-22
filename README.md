@@ -144,6 +144,18 @@ python -m app.agent_service
 python -m app.agent_service.runner
 ```
 
+诊断图与 PostgreSQL Checkpointer（需要 Python 3.12 + `langgraph` 环境；本项目开发环境为 conda `k8sAgentSystem`）：
+
+```powershell
+$env:AGENT_SERVICE_ENGINE = 'langgraph'
+$env:AGENT_SERVICE_MODEL = 'recorded'   # 不调用模型；真实模型改为 openai 并配置 AGENT_MODEL_*
+python -m app.agent_service.runner
+```
+
+- 图结构为 `evidence → diagnose → plan → finalize`，模型只能填写严格 schema；任何非只读 kubectl 草案都会在落库前被拒绝。
+- Checkpointer 使用 `langgraph-checkpoint-postgres`（psycopg），默认由 `DATABASE_URL` 推导出 `postgresql://` DSN，首次运行自动创建 `checkpoint*` 表；Windows 下 Runner 会自动切换到 `SelectorEventLoop`（psycopg async 不支持 Proactor）。
+- `recorded` 模型是确定性替身：结果标记 `simulated`、不产生命令草案，只能验证链路；配置 `AGENT_MODEL_NAME` / `AGENT_MODEL_BASE_URL` / `AGENT_MODEL_API_KEY`（或 `DEEPSEEK_*`）后设 `AGENT_SERVICE_MODEL=openai` 才做真实诊断。
+
 控制面 `python -m app.agent_gateway.dispatch` 负责两件事：按短租约领取 Outbox 并 HTTP 提交（成功则工单 `CONTEXT_READY → DIAGNOSING`），以及轮询结果、校验 `run_id/input_hash/context_hash/analysis_generation/context_version` 绑定后导入（成功则 `DIAGNOSING → DIAGNOSED`）。可重试错误按指数退避，永久错误把 Outbox 与工单同时置为失败；业务取消会把已提交的 Run 标记为取消并由 Dispatcher 补发取消请求。
 
 工作台的“分析结果”页签可直接用 `#/orders/{id}?tab=analysis` 打开，展示诊断、证据引用与绑定 Session 的消息/Run 历史；截图见 [工单 API 与页面](docs/work-order-api.md)。`DIAGNOSED` 工单可在工作台点击“重新分析”（`POST /api/v1/work-orders/{id}/reanalyze`）：不重新采集，而是把选定的不可变上下文绑定到新的 `analysis_generation` 与新 Run，旧结果保留为历史；`analysis.reanalysis_requested` 审计记录操作原因。

@@ -240,7 +240,7 @@ app/
 
 以下是 PR2 固化、PR4/PR5 分阶段实现的版本化内部契约；PR5 已在独立 Agent 服务中注册这些路由并落地 Session/Run 持久化，控制面 Dispatcher/Reconciler 与结果导入仍未实现。UI 通过公开 Chat/Session 接口访问，后台工单接口仅允许控制面服务身份调用。
 
-PR2 提供了 `app/agent_gateway/contracts.py` 的版本化请求/响应模型、规范化哈希和网关 Protocol。PR4 的 Outbox 直接保存该 `AnalysisRequest` 信封；PR5 的 Agent 服务持久接收后返回 `202`，使用独立的运行租约执行。控制面 `app/agent_gateway/dispatch.py` 的 Dispatcher 提交并驱动 `CONTEXT_READY → DIAGNOSING`，Reconciler 校验绑定后导入结果并驱动 `DIAGNOSING → DIAGNOSED`；当前引擎为明确标注的 mock，未调用模型。
+PR2 提供了 `app/agent_gateway/contracts.py` 的版本化请求/响应模型、规范化哈希和网关 Protocol。PR4 的 Outbox 直接保存该 `AnalysisRequest` 信封；PR5 的 Agent 服务持久接收后返回 `202`，使用独立的运行租约执行。控制面 `app/agent_gateway/dispatch.py` 的 Dispatcher 提交并驱动 `CONTEXT_READY → DIAGNOSING`，Reconciler 校验绑定后导入结果并驱动 `DIAGNOSING → DIAGNOSED`；当前默认引擎为 LangGraph 图 + `recorded` 确定性模型（结果标记 `simulated`，未调用模型）；配置模型凭据后可切换到 OpenAI 兼容 provider。
 
 | 接口 | 语义 |
 | --- | --- |

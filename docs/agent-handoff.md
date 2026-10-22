@@ -55,7 +55,7 @@ DAGGER 根因事件 → 工单 API / PostgreSQL
 | PR3 | 已完成 | Chat/工单导航、分页筛选、详情/事件/审计、带原因的人工操作、轮询及异常/窄屏交互 |
 | Chat 改版 | 已完成 | 统一视觉、会话列表/设置、提问卡片、复制/导出、代码高亮、输入交互和旧存储兼容 |
 | PR4 | 已完成 | 真实只读 MCP/Prometheus 采集、namespace/工具准入、FaultContext 与证据、原子提交 Outbox、Worker 真实处理器、详情展示 |
-| PR5 | 进行中 | 已交付：独立服务入口、内部 202/409/404/取消协议、Session/消息/Run 持久化、每 Session 串行运行租约、可回收 Runner、mock 确定性引擎、Outbox Dispatcher/Reconciler、`DIAGNOSING` 迁移与结果导入、显式重新分析（新 generation/Run、旧结果保留）、分析结果页签、全局并发/排队上限、Session 读取接口与工单 Session 历史展示；未交付：LangGraph/Checkpointer、真实模型、普通 Chat 迁移 |
+| PR5 | 进行中 | 已交付：独立服务入口、内部 202/409/404/取消协议、Session/消息/Run 持久化、每 Session 串行运行租约、可回收 Runner、mock 确定性引擎、Outbox Dispatcher/Reconciler、`DIAGNOSING` 迁移与结果导入、显式重新分析（新 generation/Run、旧结果保留）、分析结果页签、全局并发/排队上限、Session 读取接口与工单 Session 历史展示、LangGraph 诊断图与 PostgreSQL Checkpointer（recorded 模型）；未交付：真实模型验收、普通 Chat 迁移 |
 | PR6–PR12 | 待实施 | 命令策略、认证、沙箱/dry-run、审批、受控执行、效果验证/补偿和灰度 |
 
 当前真实工单的可演示路径：
@@ -101,6 +101,8 @@ CONTEXT_READY → Dispatcher 提交 → DIAGNOSING → Agent Runner（mock）→
 | `8cfd422` | PR5 页签深链、Session 自动加载与页头能力标识 |
 | `553e479` | PR5 工作台截图 |
 | `8345114` | PR5 并发交接/导入与取消补发测试 |
+| `300fe5c` | PR5 LangGraph 诊断图与 PostgreSQL Checkpointer |
+| `6457c42` | PR5 图、草案拒绝与 Checkpointer 测试 |
 
 | 路径 | 接手时关注点 |
 | --- | --- |
@@ -150,7 +152,8 @@ npm run dev
 - [根配置模板](../.env.example) 提供 `DATABASE_URL`、`APP_ENV`、`DAGGER_WEBHOOK_SECRET`、`CORS_ORIGINS`、`WORKER_*`、PR4 的 `CONTEXT_*` 与 PR5 的 `AGENT_SERVICE_*`。
 - [前端模板](../k8sAgentUI/.env.example) 提供 `CONTROL_API_TARGET`、`CHAT_API_TARGET`、`VITE_CONTROL_API_BASE`、`VITE_CHAT_API_BASE`；通常通过开发代理或部署反向代理访问服务。
 - PR4 采集只依赖 `CONTEXT_MCP_URL`、`CONTEXT_PROMETHEUS_URL`、`CONTEXT_CLUSTER_ID`、`CONTEXT_ALLOWED_NAMESPACES`；其余为超时与输出上限，均有默认值。
-- Agent 服务默认 `AGENT_SERVICE_ENGINE=mock`，不调用模型；设置 `AGENT_SERVICE_INTERNAL_TOKEN` 后内部接口要求 `X-Internal-Service-Token`。
+- Agent 服务开发环境为 conda `k8sAgentSystem`（Python 3.12，含 langgraph/langchain/checkpointer/psycopg）；`D:\Anaconda\envs\k8sAgentSystem\python.exe`。当前 base 3.12 环境没有 langgraph，不能用它跑图。
+- `AGENT_SERVICE_ENGINE` 可选 `mock` / `langgraph`；`langgraph` 默认配 `recorded` 模型（不调用模型、结果 `simulated`）。设置 `AGENT_SERVICE_INTERNAL_TOKEN` 后内部接口要求 `X-Internal-Service-Token`。
 
 最近已完成的验证：
 
@@ -161,7 +164,7 @@ npm run dev
 | 2026-10-21 Chat 改版 | 前端构建、桌面/手机/默认窗口、消息/配置/草稿/导出、HTML 净化及 Enter/IME 检查通过；同样未调用真实模型/MCP，未实际保存 PDF |
 | 2026-10-21 文档同步 | 核对代码入口、Git 基线、迁移文件与文档链接；未重新执行上述代码验收 |
 | 2026-10-21 PR4 | 真实 MCP/Prometheus 只读联调通过；事件→`CONTEXT_READY` 端到端成功（context v1 complete、41 Pod、6 组指标、121 点）；真实 PostgreSQL 9 项 PR4 测试通过；全量 89 passed；前端构建通过（JS 340.61 kB） |
-| 2026-10-21 PR5（进行中） | 内部协议与运行租约；Outbox → Dispatcher → 38900 → Runner → Reconciler 跨进程联调：`DIAGNOSED`、Outbox `CONFIRMED`、13 项证据引用；显式重新分析第二轮（generation 2）→ 再次 `DIAGNOSED`，旧结果保留；真实 PostgreSQL 28 项 PR5 测试（含 2 项崩溃窗口）；全量 144 passed；headless Chrome 浏览器验收与真实服务取消演练通过 |
+| 2026-10-21 PR5（进行中） | 内部协议与运行租约；Outbox → Dispatcher → 38900 → Runner → Reconciler 跨进程联调：`DIAGNOSED`、Outbox `CONFIRMED`、13 项证据引用；显式重新分析第二轮（generation 2）→ 再次 `DIAGNOSED`，旧结果保留；真实 PostgreSQL 28 项 PR5 测试（含 2 项崩溃窗口）；全量 144 passed；headless Chrome 浏览器验收与真实服务取消演练通过；LangGraph(recorded) + Checkpointer 真实图端到端 `DIAGNOSED`；全量 150 passed |
 
 常用复验命令：
 
@@ -186,8 +189,8 @@ PR4 已完成只读采集与交接意图落库：`CONTEXT_READY` 可达，Outbox
 
 PR5 已完成服务基础、内部协议、运行租约、Dispatcher/Reconciler、`DIAGNOSING` 与结果导入、工单分析结果页签。PR5 剩余工作：
 
-1. 接入 LangGraph 诊断/规划图与 PostgreSQL Checkpointer（当前 Python 环境未安装 `langgraph`/`langchain`/`langgraph-checkpoint-postgres`，PyPI 也不可达；需要先解决依赖来源）。
-2. 真实模型 provider（`DEEPSEEK_API_KEY` 等仍未配置）与结构化诊断、命令草案；mock 引擎只能验证链路，不能当作诊断。
+1. LangGraph 图与 PostgreSQL Checkpointer 已接入（`k8sAgentSystem` 环境，Python 3.12）；默认 `recorded` 模型只验证链路，不能当作诊断。
+2. 真实模型验收：把 `AGENT_MODEL_NAME`/`AGENT_MODEL_BASE_URL`/`AGENT_MODEL_API_KEY`（或 `DEEPSEEK_*`）写入 `.env`，设置 `AGENT_SERVICE_MODEL=openai`，再验收结构化诊断与草案质量。
 3. 普通 Chat 迁移到该服务并保持 `/api/chat` 兼容；Session 追问与历史输入展示。
 4. 更多竞争/崩溃注入组合（提交确认前后、导入前后、取消与迟到结果并发）。
 
