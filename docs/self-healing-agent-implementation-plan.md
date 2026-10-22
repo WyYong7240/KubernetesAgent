@@ -281,12 +281,13 @@ python -m app.agent_gateway.dispatch # Outbox Dispatcher + Reconciler
 | 模型输出约束 | 结构化输出失败只修复一次，随后 `model_output_invalid`；超时记 `model_timeout`；诊断/草案引用不存在证据记 `invalid_evidence`；非只读草案记 `invalid_draft` | 图与 Runner 测试 |
 | Checkpoint 恢复 | 中断后 `ainvoke(None)` 从检查点继续，不重复执行诊断节点 | 图测试 |
 | 版本记录 | 结果写入 `model` 与 `prompt_version=pr5-1`，与输入绑定一起持久化 | 图测试 |
-| 全量回归 | 155 passed（含真实 PostgreSQL），无跳过/失败 | PR1–PR4 回归通过 |
+| Chat 兼容层 | `POST /api/chat` 保持 `{message, thread_id} → {reply}`；chat Session 按 `thread_id` 唯一、消息按序持久化、历史有界；同 thread 并发轮次行锁串行；未配置模型返回 503，不伪造回复 | SQLite/ASGI 与真实 PostgreSQL 测试 |
+| 全量回归 | 163 passed（含真实 PostgreSQL），无跳过/失败 | PR1–PR4 回归通过 |
 
 尚未完成（PR5 剩余）：
 
 - 真实模型验收：配置 `AGENT_MODEL_*`/`DEEPSEEK_*` 后把 `AGENT_SERVICE_MODEL` 切到 `openai`，验证结构化诊断与草案质量（当前默认 recorded 模型，结果标记 `simulated`）。
-- 普通 Chat 迁移到该服务并保持 `/api/chat` 兼容。
+- Chat UI 切换到该服务，并把旧 Chat 的 MCP/RAG 能力对齐；当前 `/api/chat` 已兼容，但工作台仍默认指向旧 `k8sAgent.py`（38888）。
 - 普通 Chat 迁移到该服务并保持 `/api/chat` 兼容、Session 追问与历史输入展示。
 - 更多并发组合（取消与导入同时发生）与真实模型输出的质量验收。
 

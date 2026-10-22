@@ -229,7 +229,7 @@ app/
 
 ### 5.2 工单 Session 与分析运行
 
-- `AgentSession` 分为 `chat` 和 `work_order` 两类。普通 Chat 由用户创建 Session；工单 Session 由控制面按稳定的 `work_order_id` 关联键创建，一张工单固定关联一个 Session，二者由服务端唯一约束保证绑定，不能复用默认 `thread_id`。
+- `AgentSession` 分为 `chat` 和 `work_order` 两类。普通 Chat 由用户创建 Session；工单 Session 由控制面按稳定的 `work_order_id` 关联键创建，一张工单固定关联一个 Session，二者由服务端唯一约束保证绑定，不能复用默认 `thread_id`。PR5 已实现 chat Session 按客户端 `thread_id` 唯一持久化、消息按序保存与有界历史；`POST /api/chat` 与旧入口同形，未配置模型时返回 503。
 - Session 是对话与分析历史容器；`AnalysisRun` 是一次明确输入下的后台诊断/规划运行。人工重试仍使用原工单 Session，但创建新的 `run_id`，绑定当次 `attempt_count`、上下文版本/哈希与控制面分析代次。自动传输重试不创建新 Run。
 - 每个 Run 使用独立 Checkpoint 标识，例如 `session_id + run_id`，恢复同一 Run 复用该标识。旧轮次的消息和结果保留为历史，本轮模型输入只包含显式选择并标明来源的历史，不能自动把旧结论当作本轮证据。
 - 首期同一工单 Session 的有效分析 Run 串行执行；数据库运行租约、代次与条件提交约束跨进程竞争，不能只依赖进程内锁。不同 Session 可并发；服务已实现总并发（`max_concurrent_runs`）、排队长度（`max_queued_runs`）和单次时长（`max_run_seconds`）上限，工具调用次数上限随真实模型接入补齐，交互 Chat 与后台工单的独立容量分配留待 Chat 迁移。
