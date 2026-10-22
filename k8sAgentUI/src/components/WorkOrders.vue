@@ -58,6 +58,37 @@ const audits = computed(() =>
 );
 const humanActions = computed(() => detail.value?.allowed_actions || []);
 const rootCause = computed(() => payload.value.root_cause || {});
+const context = computed(() => detail.value?.context || null);
+const handover = computed(() => detail.value?.analysis_request || null);
+const contextPayload = computed(() => context.value?.payload || {});
+const contextPods = computed(
+  () => contextPayload.value.pods || { count: 0, items: [] },
+);
+const contextEvents = computed(
+  () => contextPayload.value.events || { count: 0, items: [] },
+);
+const contextLogs = computed(() => contextPayload.value.logs || []);
+const contextMetrics = computed(
+  () => contextPayload.value.metrics || { queries: [] },
+);
+const contextEvidence = computed(() => context.value?.evidence || []);
+const contextErrors = computed(() => context.value?.errors || []);
+const missingSources = computed(() => contextPayload.value.missing || []);
+const tabIcons = {
+  overview: "layers",
+  context: "activity",
+  events: "file",
+  audit: "clock",
+};
+function completenessLabel(value) {
+  return value === "complete" ? "证据完整" : "部分证据";
+}
+function evidenceLabel(status) {
+  return (
+    { ok: "成功", empty: "无数据", error: "失败", skipped: "跳过" }[status] ||
+    status
+  );
+}
 
 function updateHash(id) {
   if (!props.active) return;
@@ -574,6 +605,7 @@ onUnmounted(() => {
             <button
               v-for="entry in [
                 ['overview', '概览'],
+                ['context', '故障上下文'],
                 ['events', '根因事件'],
                 ['audit', '审计时间线'],
               ]"
@@ -586,16 +618,13 @@ onUnmounted(() => {
               @click="tab = entry[0]"
             >
               <AppIcon
-                :name="
-                  entry[0] === 'overview'
-                    ? 'layers'
-                    : entry[0] === 'events'
-                      ? 'file'
-                      : 'clock'
-                "
+                :name="tabIcons[entry[0]]"
                 :size="14"
               />{{ entry[1]
-              }}<span v-if="entry[0] === 'audit'">{{ audits.length }}</span>
+              }}<span v-if="entry[0] === 'audit'">{{ audits.length }}</span
+              ><span v-if="entry[0] === 'context' && context">{{
+                context.version
+              }}</span>
             </button>
           </div>
           <div
@@ -619,8 +648,8 @@ onUnmounted(() => {
               >
                 <AppIcon name="clock" :size="16" />
                 <p>
-                  工单已排队。当前真实上下文处理器尚未接入，默认 Worker
-                  不会领取此工单。
+                  工单已排队。上下文 Worker 将按配置的 namespace
+                  白名单执行只读采集，采集完成前不会调用诊断 Agent。
                 </p>
               </div>
               <h3 class="section-heading">目标范围<span>TARGET SCOPE</span></h3>
@@ -677,18 +706,59 @@ onUnmounted(() => {
                   ><code>{{ detail.last_error_code }}</code>
                 </div>
               </div>
+              <h3 v-if="context" class="section-heading">
+                故障上下文<span>FAULT CONTEXT</span>
+              </h3>
+              <div v-if="context" class="context-summary">
+                <div class="context-summary-head">
+                  <span :class="['context-badge', context.completeness]">{{
+                    completenessLabel(context.completeness)
+                  }}</span>
+                  <span class="context-meta">版本 v{{ context.version }}</span>
+                  <span class="context-meta">{{
+                    formatTime(context.collected_at)
+                  }}</span>
+                  <span class="context-meta mono"
+                    >{{ context.context_hash.slice(0, 12) }}…</span
+                  >
+                </div>
+                <p>
+                  {{ contextPods.count }} 个 Pod · {{ contextEvents.count }} 条事件 ·
+                  {{ contextLogs.length }} 份日志 ·
+                  {{ (contextMetrics.queries || []).length }} 组指标
+                </p>
+                <p v-if="contextErrors.length" class="context-missing">
+                  采集告警：{{ contextErrors.length }} 项，详见“故障上下文”页。
+                </p>
+                <p v-if="missingSources.length" class="context-missing">
+                  缺失来源：{{ missingSources.join("、") }}
+                </p>
+              </div>
               <h3 class="section-heading">
                 分析会话<span>AGENT SESSION</span>
               </h3>
-              <div class="session-placeholder">
+              <div
+                class="session-placeholder"
+                :class="{ ready: Boolean(handover) }"
+              >
                 <span class="session-icon"
-                  ><AppIcon name="chat" :size="22"
+                  ><AppIcon :name="handover ? 'activity' : 'chat'" :size="22"
                 /></span>
-                <div>
+                <div v-if="handover">
+                  <h4>分析交接已持久化</h4>
+                  <p>
+                    上下文 v{{ handover.context_version }} 与 Run
+                    {{ shortId(handover.run_id) }} 已入库；独立 Agent
+                    服务接入后由 PR5 Dispatcher 提交，重试沿用同一 Run。
+                  </p>
+                </div>
+                <div v-else>
                   <h4>尚未创建分析会话</h4>
                   <p>独立 Agent 服务接入后，每张工单将拥有专属 Session。</p>
                 </div>
-                <span class="planned-tag">待接入</span>
+                <span class="planned-tag">{{
+                  handover ? handover.status : "待接入"
+                }}</span>
               </div>
               <details class="processing-details">
                 <summary>
@@ -771,6 +841,159 @@ onUnmounted(() => {
               <p v-if="!detail.root_cause_events.length" class="muted">
                 暂无关联事件。
               </p>
+            </template>
+            <template v-else-if="tab === 'context'">
+              <div v-if="!context" class="tab-description">
+                <h3>故障上下文</h3>
+                <p>
+                  尚未采集。工单进入 PROCESSING 后，Worker 会按配置的 namespace
+                  白名单采集目标对象、Pod、事件、日志与指标，并写入不可变快照。
+                </p>
+              </div>
+              <template v-else>
+                <div class="tab-description">
+                  <h3>上下文 v{{ context.version }}</h3>
+                  <p>
+                    {{ context.cluster }} / {{ context.namespace }} ·
+                    {{ context.workload.kind }}/{{ context.workload.name }} ·
+                    采集于 {{ formatTime(context.collected_at) }}
+                  </p>
+                </div>
+                <div class="context-meta-grid">
+                  <div>
+                    <label>完整性</label
+                    ><strong>{{ completenessLabel(context.completeness) }}</strong>
+                  </div>
+                  <div>
+                    <label>采集器版本</label
+                    ><strong class="mono">{{ context.collector_version }}</strong>
+                  </div>
+                  <div>
+                    <label>对象 UID</label
+                    ><strong class="mono">{{
+                      context.workload.uid || "未取得"
+                    }}</strong>
+                  </div>
+                  <div>
+                    <label>ResourceVersion</label
+                    ><strong class="mono">{{
+                      context.workload.resource_version || "未取得"
+                    }}</strong>
+                  </div>
+                  <div>
+                    <label>上下文哈希</label
+                    ><strong class="mono"
+                      >{{ context.context_hash.slice(0, 24) }}…</strong
+                    >
+                  </div>
+                  <div>
+                    <label>提交状态</label
+                    ><strong>{{ handover ? handover.status : "无交接" }}</strong>
+                  </div>
+                </div>
+                <div v-if="contextErrors.length" class="context-alert">
+                  <AppIcon name="alert" :size="15" />
+                  <div>
+                    <label>采集错误</label>
+                    <ul>
+                      <li v-for="(item, index) in contextErrors" :key="index">
+                        <code>{{ item.code }}</code> · {{ item.source }} /
+                        {{ item.operation
+                        }}<span>{{
+                          item.retryable ? "可重试" : "不可重试"
+                        }}</span>
+                      </li>
+                    </ul>
+                  </div>
+                </div>
+                <h3 class="section-heading">证据来源<span>EVIDENCE</span></h3>
+                <table class="evidence-table">
+                  <thead>
+                    <tr>
+                      <th>来源</th>
+                      <th>操作</th>
+                      <th>状态</th>
+                      <th>耗时</th>
+                      <th>大小</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="item in contextEvidence" :key="item.id">
+                      <td>{{ item.source }}</td>
+                      <td class="mono">{{ item.operation }}</td>
+                      <td>
+                        <span :class="['evidence-status', item.status]">{{
+                          evidenceLabel(item.status)
+                        }}</span
+                        ><small v-if="item.error_code">
+                          {{ item.error_code }}</small
+                        >
+                      </td>
+                      <td>{{ item.duration_ms }} ms</td>
+                      <td>{{ item.bytes }} B</td>
+                    </tr>
+                  </tbody>
+                </table>
+                <details class="context-detail" open>
+                  <summary>目标对象与 Pod</summary>
+                  <pre>{{ JSON.stringify(contextPayload.target || {}, null, 2) }}</pre>
+                  <p class="context-note">Pod {{ contextPods.count }} 个</p>
+                  <pre v-if="contextPods.raw_text">{{ contextPods.raw_text }}</pre>
+                </details>
+                <details class="context-detail">
+                  <summary>Kubernetes 事件（{{ contextEvents.count }}）</summary>
+                  <pre v-if="contextEvents.raw_text">{{
+                    contextEvents.raw_text
+                  }}</pre>
+                  <p v-else class="context-note">
+                    采集时未返回事件；缺失数据不视为健康信号。
+                  </p>
+                </details>
+                <details
+                  v-if="contextLogs.length"
+                  class="context-detail"
+                >
+                  <summary>容器日志（{{ contextLogs.length }} 份）</summary>
+                  <article v-for="item in contextLogs" :key="item.pod">
+                    <h4 class="mono">{{ item.pod }}</h4>
+                    <pre>{{ item.text }}</pre>
+                  </article>
+                </details>
+                <details
+                  v-if="contextMetrics.queries?.length"
+                  class="context-detail"
+                >
+                  <summary>
+                    指标（{{ (contextMetrics.queries || []).length }} 组，已按
+                    namespace 聚合）
+                  </summary>
+                  <p v-if="contextMetrics.window" class="context-note">
+                    窗口 {{ formatTime(contextMetrics.window.start) }} →
+                    {{ formatTime(contextMetrics.window.end) }}，步长
+                    {{ contextMetrics.window.step_seconds }}s
+                  </p>
+                  <table class="evidence-table">
+                    <thead>
+                      <tr>
+                        <th>指标组</th>
+                        <th>状态</th>
+                        <th>序列</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="item in contextMetrics.queries" :key="item.name">
+                        <td class="mono">{{ item.name }}</td>
+                        <td>{{ evidenceLabel(item.status) }}</td>
+                        <td>{{ (item.series || []).length }}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </details>
+                <details class="context-detail">
+                  <summary>原始上下文 JSON</summary>
+                  <pre>{{ JSON.stringify(context.payload, null, 2) }}</pre>
+                </details>
+              </template>
             </template>
             <template v-else>
               <div class="tab-description">
