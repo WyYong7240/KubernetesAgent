@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any, Protocol
+from uuid import UUID
 
 from app.agent_gateway.contracts import AnalysisRequest, AnalysisResult
 
@@ -10,7 +11,9 @@ class DiagnosisEngine(Protocol):
 
     name: str
 
-    async def run(self, request: AnalysisRequest) -> AnalysisResult: ...
+    async def run(
+        self, request: AnalysisRequest, *, session_id: UUID | None = None
+    ) -> AnalysisResult: ...
 
 
 class MockDiagnosisEngine:
@@ -23,7 +26,9 @@ class MockDiagnosisEngine:
 
     name = "mock-deterministic"
 
-    async def run(self, request: AnalysisRequest) -> AnalysisResult:
+    async def run(
+        self, request: AnalysisRequest, *, session_id: UUID | None = None
+    ) -> AnalysisResult:
         snapshot: dict[str, Any] = dict(request.context_snapshot)
         target = snapshot.get("target") or {}
         pods = snapshot.get("pods") or {}

@@ -10,7 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agent_gateway.contracts import AnalysisRequest
 from app.agent_service.config import AgentServiceSettings
-from app.agent_service.engine import DiagnosisEngine, MockDiagnosisEngine
+from app.agent_service.engine import DiagnosisEngine
+from app.agent_service.factory import build_engine
 from app.agent_service.service import (
     RunClaim,
     claim_next_run,
@@ -44,7 +45,7 @@ class AnalysisRunner:
         self.sessions = sessions
         self.owner = owner
         self.settings = settings
-        self.engine = engine or MockDiagnosisEngine()
+        self.engine = engine or build_engine(settings)
 
     @staticmethod
     async def _now(session: AsyncSession) -> datetime:
@@ -93,7 +94,8 @@ class AnalysisRunner:
             return True
         try:
             result = await asyncio.wait_for(
-                self.engine.run(request), timeout=self.settings.max_run_seconds
+                self.engine.run(request, session_id=claim.session_id),
+                timeout=self.settings.max_run_seconds,
             )
         except TimeoutError:
             await self._complete(claim, result=None, error_code="run_timeout")
@@ -164,10 +166,20 @@ async def _run_service() -> None:
         await engine.dispose()
 
 
+def configure_event_loop() -> None:
+    """psycopg's async connection cannot use the Windows Proactor loop."""
+    import asyncio
+    import sys
+
+    if sys.platform == "win32":
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
+
 def main() -> None:
     import argparse
     import logging
 
+    configure_event_loop()
     parser = argparse.ArgumentParser(description="Run the KubernetesAgent analysis runner")
     parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")

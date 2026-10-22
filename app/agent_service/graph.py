@@ -1,0 +1,119 @@
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from typing import Any, AsyncIterator, Callable, TypedDict
+from uuid import UUID
+
+from langgraph.graph import END, START, StateGraph
+
+from app.agent_gateway.contracts import AnalysisRequest, AnalysisResult
+from app.agent_service.model import DiagnosisModel
+from app.agent_service.schemas import DiagnosisOutput, validate_draft
+
+
+class GraphState(TypedDict, total=False):
+    """Checkpoint-friendly state: only JSON-serializable values are stored."""
+
+    request: dict[str, Any]
+    snapshot: dict[str, Any]
+    diagnosis: dict[str, Any]
+    drafts: list[dict[str, Any]]
+
+
+def build_graph(model: DiagnosisModel, checkpointer: Any | None = None):
+    """Deterministic graph: evidence -> diagnosis -> read-only drafts -> end.
+
+    The model never chooses tools; it only fills strict schemas. Drafts that
+    violate the read-only display contract abort the run instead of being stored.
+    """
+
+    async def diagnose_node(state: GraphState) -> dict[str, Any]:
+        diagnosis = await model.diagnose(state["snapshot"])
+        return {"diagnosis": diagnosis.model_dump(mode="json")}
+
+    async def plan_node(state: GraphState) -> dict[str, Any]:
+        diagnosis = DiagnosisOutput.model_validate(state["diagnosis"])
+        plan = await model.plan(state["snapshot"], diagnosis)
+        drafts = [validate_draft(draft).model_dump(mode="json") for draft in plan.drafts]
+        return {"drafts": drafts}
+
+    async def finalize_node(state: GraphState) -> dict[str, Any]:
+        return {}
+
+    builder: StateGraph = StateGraph(GraphState)
+    builder.add_node("diagnose", diagnose_node)
+    builder.add_node("plan", plan_node)
+    builder.add_node("finalize", finalize_node)
+    builder.add_edge(START, "diagnose")
+    builder.add_edge("diagnose", "plan")
+    builder.add_edge("plan", "finalize")
+    builder.add_edge("finalize", END)
+    return builder.compile(checkpointer=checkpointer)
+
+
+class LangGraphDiagnosisEngine:
+    name = "langgraph"
+
+    def __init__(
+        self,
+        model: DiagnosisModel,
+        *,
+        checkpointer_factory: Callable[[], Any] | None = None,
+    ):
+        self.model = model
+        self._checkpointer_factory = checkpointer_factory
+
+    async def run(
+        self, request: AnalysisRequest, *, session_id: UUID | None = None
+    ) -> AnalysisResult:
+        snapshot: dict[str, Any] = dict(request.context_snapshot)
+        state: GraphState = {
+            "request": request.model_dump(mode="json"),
+            "snapshot": snapshot,
+        }
+        # One Run keeps one checkpoint thread so a recovered run resumes its state.
+        thread_id = f"{session_id or request.work_order_id}:{request.run_id}"
+        if self._checkpointer_factory is None:
+            final = await build_graph(self.model).ainvoke(state)
+        else:
+            async with self._checkpointer_factory() as saver:
+                final = await build_graph(self.model, saver).ainvoke(
+                    state, config={"configurable": {"thread_id": thread_id}}
+                )
+
+        diagnosis = dict(final.get("diagnosis") or {})
+        diagnosis.update(
+            {"engine": self.name, "model": self.model.name, "simulated": self.model.simulated}
+        )
+        drafts = list(final.get("drafts") or [])
+        evidence_ids = [
+            item.get("id")
+            for item in snapshot.get("evidence") or []
+            if isinstance(item, dict) and item.get("id")
+        ]
+        draft_refs = [ref for draft in drafts for ref in draft.get("evidence_refs") or []]
+        references = list(dict.fromkeys([*evidence_ids[:20], *draft_refs]))[:30]
+        return AnalysisResult(
+            output_version=1,
+            diagnosis=diagnosis,
+            command_drafts=drafts,
+            evidence_refs=references,
+        )
+
+
+def postgres_checkpointer(dsn: str) -> Callable[[], Any]:
+    """Async context manager factory for the PostgreSQL checkpointer.
+
+    ``setup()`` is idempotent; it creates the checkpoint tables in the connection's
+    schema, so tests can point it at an isolated schema.
+    """
+
+    @asynccontextmanager
+    async def factory() -> AsyncIterator[Any]:
+        from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+
+        async with AsyncPostgresSaver.from_conn_string(dsn) as saver:
+            await saver.setup()
+            yield saver
+
+    return factory
