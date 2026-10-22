@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 from alembic import command
 from alembic.config import Config
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
@@ -131,6 +131,14 @@ class FakeGateway:
 async def seed_context(database) -> UUID:
     async with database[0]() as session:
         _, order, _ = await WorkOrderService(session).ingest_event(context_event())
+    # Make the seeded order unambiguously due: claim compares database time, and a
+    # heavily loaded suite should not depend on the ingest timestamp ordering.
+    async with database[0].begin() as session:
+        await session.execute(
+            update(WorkOrder)
+            .where(WorkOrder.id == order.id)
+            .values(next_run_at=func.clock_timestamp() - timedelta(seconds=1))
+        )
     collector = ContextCollector(
         CONTEXT_SETTINGS,
         mcp_factory=lambda: FakeMcp(responses()),
