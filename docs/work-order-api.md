@@ -66,3 +66,20 @@ PR4 在详情响应中追加两个可选字段，原有字段与路径不变：
 - `analysis_request`：最新 Outbox 行，含 `run_id`、`status`（当前只会是 `PENDING` 或 `CANCELED`/`FAILED`）、`context_version`、`context_hash`、`input_hash`、`dispatch_attempts` 与 `agent_session_id`（PR5 前为 `null`）。
 
 工单列表与详情响应同时新增 `analysis_generation`，人工重试后递增。工作台新增“故障上下文”页签，展示证据表、目标快照、事件、日志、指标与原始 JSON；未采集时显示空状态，不伪造证据。数据库 head 变为 `20261021_0003`（`fault_contexts`、`agent_analysis_requests` 与 `work_orders.analysis_generation`）。PR4 不创建 Agent Session，也不调用诊断服务。
+
+## PR5 增量（2026-10-21）
+
+新增显式重新分析接口，仅允许 `DIAGNOSED` 工单：
+
+```http
+POST /api/v1/work-orders/{id}/reanalyze
+Content-Type: application/json
+X-Actor-Id: local-developer
+
+{ "reason": "需要更深入排查", "context_version": 1 }
+```
+
+- 两个字段都可省略；提供 `context_version` 时必须是该工单已存在的不可变上下文版本，否则返回 409。
+- 效果：`analysis_generation` 加一、新建一条 `PENDING` Outbox 绑定所选上下文（新 `run_id`、同一 `context_hash`），工单回到 `CONTEXT_READY`，由 Dispatcher 重新提交；旧 Outbox 行与旧诊断结果保留为历史，不再作为当前结果。
+- 非 `DIAGNOSED` 状态返回 409；工单不存在返回 404；非法请求体返回 422。
+- 详情响应的 `analysis_request` 增加 `result`、`result_version`、`imported_at`；诊断页签展示摘要、证据引用与命令草案，并明确标注 `simulated`。"

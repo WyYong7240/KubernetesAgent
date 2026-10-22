@@ -266,14 +266,16 @@ python -m app.agent_gateway.dispatch # Outbox Dispatcher + Reconciler
 | 结果导入 | Reconciler 轮询并按 `run_id/input_hash/context_hash/analysis_generation/context_version` 校验绑定，校验通过才 `DIAGNOSING → DIAGNOSED` 并保存不可变结果 | 陈旧/外来结果只标记 Outbox，不改业务状态 |
 | 取消 | 业务取消把 `PENDING/SUBMITTED` 行置 `CANCELED`；Dispatcher 补发 Agent 取消并记录 `cancel_sent_at`；迟到结果被忽略 | 真实 PostgreSQL |
 | 跨进程联调 | Outbox → Dispatcher → 38900 → Runner → Reconciler：工单 `DIAGNOSED`、Outbox `CONFIRMED`、Session 绑定、13 项证据引用、`simulated=true` | 真实上下文（41 Pod）+ mock 引擎，未调用模型 |
-| 全量回归 | 120 passed（含真实 PostgreSQL），无跳过/失败 | PR1–PR4 回归通过 |
+| 重新分析 | `DIAGNOSED → CONTEXT_READY`：`analysis_generation+1`、新 Outbox 绑定所选不可变上下文、旧结果保留为历史；仅 `DIAGNOSED` 可调用 | 真实 PostgreSQL 6 项测试 |
+| 崩溃窗口 | Agent 已接收但未落地 → 重试沿用同一 `run_id`；结果已取回但未导入 → 恰好导入一次 | 真实 PostgreSQL 2 项测试 |
+| 全量回归 | 128 passed（含真实 PostgreSQL），无跳过/失败 | PR1–PR4 回归通过 |
 
 尚未完成（PR5 剩余）：
 
 - LangGraph 诊断/规划图与 PostgreSQL Checkpointer（当前环境未安装 `langgraph`/`langchain`，且 PyPI 不可达）。
 - 真实模型 provider 与结构化诊断/命令草案；当前 mock 引擎明确标记 `simulated` 且不产生草案。
 - 普通 Chat 迁移到该服务并保持 `/api/chat` 兼容、Session 追问与历史输入展示。
-- 取消/重试与在途确认、结果的更多竞争与崩溃注入组合。
+- 更多并发组合（取消与导入同时发生、双 Dispatcher 竞争）以及真实模型的输出质量验收。
 
 ## 7. PR6：结构化 CommandPlan 与本地策略控制
 

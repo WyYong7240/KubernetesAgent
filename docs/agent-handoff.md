@@ -55,7 +55,7 @@ DAGGER 根因事件 → 工单 API / PostgreSQL
 | PR3 | 已完成 | Chat/工单导航、分页筛选、详情/事件/审计、带原因的人工操作、轮询及异常/窄屏交互 |
 | Chat 改版 | 已完成 | 统一视觉、会话列表/设置、提问卡片、复制/导出、代码高亮、输入交互和旧存储兼容 |
 | PR4 | 已完成 | 真实只读 MCP/Prometheus 采集、namespace/工具准入、FaultContext 与证据、原子提交 Outbox、Worker 真实处理器、详情展示 |
-| PR5 | 进行中 | 已交付：独立服务入口、内部 202/409/404/取消协议、Session/消息/Run 持久化、每 Session 串行运行租约、可回收 Runner、mock 确定性引擎、Outbox Dispatcher/Reconciler、`DIAGNOSING` 迁移与结果导入、分析结果页签；未交付：LangGraph/Checkpointer、真实模型、普通 Chat 迁移 |
+| PR5 | 进行中 | 已交付：独立服务入口、内部 202/409/404/取消协议、Session/消息/Run 持久化、每 Session 串行运行租约、可回收 Runner、mock 确定性引擎、Outbox Dispatcher/Reconciler、`DIAGNOSING` 迁移与结果导入、显式重新分析（新 generation/Run、旧结果保留）、分析结果页签；未交付：LangGraph/Checkpointer、真实模型、普通 Chat 迁移 |
 | PR6–PR12 | 待实施 | 命令策略、认证、沙箱/dry-run、审批、受控执行、效果验证/补偿和灰度 |
 
 当前真实工单的可演示路径：
@@ -68,7 +68,7 @@ CONTEXT_READY → Dispatcher 提交 → DIAGNOSING → Agent Runner（mock）→
 
 配置 `CONTEXT_MCP_URL`、`CONTEXT_CLUSTER_ID`、`CONTEXT_ALLOWED_NAMESPACES` 后，`python -m app.worker` 消费真实工单；未配置时仍报告未配置并退出。`python -m app.worker --once` 处理完当前到期工单后退出，`python -m app.context.smoke` 可单独跑一次真实采集而不写数据库。PR2 的 DemoHandler 仍只在新 `demo:*` 队列验证领取框架，结果 `ESCALATED` 表示需要人工处理，不是故障已修复。
 
-当前数据库表为 `work_orders`、`root_cause_events`、`audit_events`、`fault_contexts`、`agent_analysis_requests`，以及 PR5 的 `agent_sessions`、`agent_messages`、`analysis_runs`；仓库迁移 head 为 `20261021_0005`。Outbox 由 Dispatcher 提交、Reconciler 导入，工单可到达 `DIAGNOSED`；Agent 服务仍是 mock 引擎，不调用模型、不产生命令草案，因此 `DIAGNOSED` 不代表真实根因结论。
+当前数据库表为 `work_orders`、`root_cause_events`、`audit_events`、`fault_contexts`、`agent_analysis_requests`，以及 PR5 的 `agent_sessions`、`agent_messages`、`analysis_runs`；仓库迁移 head 为 `20261021_0006`。Outbox 由 Dispatcher 提交、Reconciler 导入，工单可到达 `DIAGNOSED`；Agent 服务仍是 mock 引擎，不调用模型、不产生命令草案，因此 `DIAGNOSED` 不代表真实根因结论。
 
 目前事件入口仅接受 `manual_only` 与 `auto_triage`，其他自动化模式返回 422。设计中的更高自动化等级仍属后续阶段。人工 API 的 `X-Actor-Id` 是开发用声明标记，正式用户/服务身份与权限在 PR7 接入；PR7 完成前不把这些入口作为共享环境正式服务发布。
 
@@ -91,6 +91,8 @@ CONTEXT_READY → Dispatcher 提交 → DIAGNOSING → Agent Runner（mock）→
 | `ca23429` | PR5 Dispatcher/Reconciler、`DIAGNOSING` 迁移与结果导入 |
 | `6c0523c` | PR5 工作台“分析结果”页签 |
 | `e30b8cc` | PR5 网关/调度/导入/取消测试 |
+| `4d3952d` | PR5 显式重新分析与 `analysis.reanalysis_requested` 审计 |
+| `826710e` | PR5 重新分析、崩溃窗口测试与 UI 状态 |
 
 | 路径 | 接手时关注点 |
 | --- | --- |
@@ -100,6 +102,7 @@ CONTEXT_READY → Dispatcher 提交 → DIAGNOSING → Agent Runner（mock）→
 | [app/context](../app/context) | 配置、范围准入、MCP/Prometheus 客户端、采集器、Outbox 持久化、采集 smoke |
 | [app/agent_service](../app/agent_service) | 独立服务入口、内部协议、Session/Run 仓储、运行 Runner 与 mock 引擎 |
 | [app/agent_gateway](../app/agent_gateway) | 契约、HTTP 客户端、Dispatcher/Reconciler 与取消补发 |
+| [app/work_orders/reanalysis.py](../app/work_orders/reanalysis.py) | 显式重新分析：新 generation/Run 绑定既有不可变上下文 |
 | [queue.py](../app/work_orders/queue.py)、[worker.py](../app/work_orders/worker.py) | 行锁领取、数据库时间、租约令牌、取消与接管 |
 | [handlers.py](../app/work_orders/handlers.py) | `ContextHandler.prepare()` 与 `PreparedContext.persist()` 扩展点；后者只在短事务持久化 |
 | [contracts.py](../app/agent_gateway/contracts.py) | 网关 `AnalysisRequest/Receipt/Snapshot` 契约；PR4 Outbox 与 PR5 服务已复用 |
@@ -149,7 +152,7 @@ npm run dev
 | 2026-10-21 Chat 改版 | 前端构建、桌面/手机/默认窗口、消息/配置/草稿/导出、HTML 净化及 Enter/IME 检查通过；同样未调用真实模型/MCP，未实际保存 PDF |
 | 2026-10-21 文档同步 | 核对代码入口、Git 基线、迁移文件与文档链接；未重新执行上述代码验收 |
 | 2026-10-21 PR4 | 真实 MCP/Prometheus 只读联调通过；事件→`CONTEXT_READY` 端到端成功（context v1 complete、41 Pod、6 组指标、121 点）；真实 PostgreSQL 9 项 PR4 测试通过；全量 89 passed；前端构建通过（JS 340.61 kB） |
-| 2026-10-21 PR5（进行中） | 内部协议 202/409/404/取消与幂等；真实 PostgreSQL 8 项运行租约测试；Outbox → Dispatcher → 38900 → Runner → Reconciler 跨进程联调：工单 `DIAGNOSED`、Outbox `CONFIRMED`、13 项证据引用；真实 PostgreSQL 10 项调度/导入/取消测试；全量 120 passed |
+| 2026-10-21 PR5（进行中） | 内部协议与运行租约；Outbox → Dispatcher → 38900 → Runner → Reconciler 跨进程联调：`DIAGNOSED`、Outbox `CONFIRMED`、13 项证据引用；显式重新分析第二轮（generation 2）→ 再次 `DIAGNOSED`，旧结果保留；真实 PostgreSQL 25 项 PR5 测试（含 2 项崩溃窗口）；全量 128 passed |
 
 常用复验命令：
 

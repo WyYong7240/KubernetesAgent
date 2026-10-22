@@ -146,6 +146,8 @@ python -m app.agent_service.runner
 
 控制面 `python -m app.agent_gateway.dispatch` 负责两件事：按短租约领取 Outbox 并 HTTP 提交（成功则工单 `CONTEXT_READY → DIAGNOSING`），以及轮询结果、校验 `run_id/input_hash/context_hash/analysis_generation/context_version` 绑定后导入（成功则 `DIAGNOSING → DIAGNOSED`）。可重试错误按指数退避，永久错误把 Outbox 与工单同时置为失败；业务取消会把已提交的 Run 标记为取消并由 Dispatcher 补发取消请求。
 
+`DIAGNOSED` 工单可在工作台点击“重新分析”（`POST /api/v1/work-orders/{id}/reanalyze`）：不重新采集，而是把选定的不可变上下文绑定到新的 `analysis_generation` 与新 Run，旧结果保留为历史；`analysis.reanalysis_requested` 审计记录操作原因。
+
 当前引擎为 `mock-deterministic`：只根据已采集证据生成带 `simulated: true` 的结构化摘要与证据引用，不调用模型、不推断根因、不产生命令草案，因此不能当作真实诊断。LangGraph 诊断图与 Checkpointer、真实模型、普通 Chat 迁移属于 PR5 剩余工作（当前环境无法安装 `langgraph`/`langchain`）。内部接口可配置 `AGENT_SERVICE_INTERNAL_TOKEN`，未配置时仅用于本地开发。
 
 ### PR4：真实只读上下文采集
@@ -228,7 +230,7 @@ python -m app.worker --demo --demo-scenario transient --demo-count 2
 python -m app.worker --demo --demo-scenario permanent
 ```
 
-演示要求 `APP_ENV=development/dev/test`，使用 `.env` 的 `DATABASE_URL`，运行前需升级到 `20261021_0003`。演示只新增带 `worker-demo` 来源、独立队列名和“不是真实分析”说明的模拟工单，不修改既有工单；结果保留在数据库，可用已有详情接口查看审计。正常返回以 `ESCALATED` 和 `worker.demo_completed` 审计明确标注未做业务分析、需要人工处理；临时错误退避重试，永久错误进入 `FAILED`。不会创建虚假的 `FaultContext`，也不会将任务标为 `RESOLVED`。
+演示要求 `APP_ENV=development/dev/test`，使用 `.env` 的 `DATABASE_URL`，运行前需执行 `python -m alembic upgrade head`（当前 head 为 `20261021_0006`）。演示只新增带 `worker-demo` 来源、独立队列名和“不是真实分析”说明的模拟工单，不修改既有工单；结果保留在数据库，可用已有详情接口查看审计。正常返回以 `ESCALATED` 和 `worker.demo_completed` 审计明确标注未做业务分析、需要人工处理；临时错误退避重试，永久错误进入 `FAILED`。不会创建虚假的 `FaultContext`，也不会将任务标为 `RESOLVED`。
 
 超时故障注入可在当前 PowerShell 会话临时缩短每次处理时长（完成后移除临时覆盖）：
 
