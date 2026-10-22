@@ -29,7 +29,11 @@ const detailError = ref("");
 const detailLoading = ref(false);
 const detail = ref(null);
 const selectedId = ref("");
-const tab = ref("overview");
+function tabFromHash() {
+  const match = location.hash.match(/[?&]tab=(overview|context|analysis|events|audit)/);
+  return match ? match[1] : "overview";
+}
+const tab = ref(tabFromHash());
 const autoRefresh = ref(true);
 const lastRefresh = ref(null);
 const notice = ref("");
@@ -116,7 +120,7 @@ function selectOrder(id, fromHash = false) {
   if (selectedId.value === id) return;
   selectedId.value = id;
   emit("select", id);
-  tab.value = "overview";
+  tab.value = tabFromHash();
   detail.value = null;
   detailError.value = "";
   sessionView.value = null;
@@ -131,11 +135,11 @@ function selectOrder(id, fromHash = false) {
 
 function syncHash() {
   if (!props.active) return;
-  const match = location.hash.match(/^#\/orders\/([^/]+)$/);
+  const match = location.hash.split("?")[0].match(/^#\/orders\/([^/]+)$/);
   if (match) {
     if (
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-        match[1],
+        match[1].split("?")[0],
       )
     )
       selectOrder(match[1], true);
@@ -197,6 +201,7 @@ async function loadDetail(quiet = false) {
       return;
     detail.value = result;
     detailError.value = "";
+    if (tab.value === "analysis") loadSession();
   } catch (error) {
     if (error.name !== "AbortError" && controller === detailController) {
       detailError.value = error.message;
@@ -292,6 +297,14 @@ async function submitAction() {
     submitting.value = false;
   }
 }
+function selectTab(value) {
+  tab.value = value;
+  const orderId = selectedId.value;
+  const base = orderId ? `#/orders/${orderId}` : "#/orders";
+  history.replaceState(null, "", `${base}?tab=${value}`);
+  if (value === "analysis") loadSession();
+}
+
 async function loadSession(force = false) {
   const id = detail.value?.id;
   const bound = handover.value?.agent_session_id;
@@ -400,14 +413,14 @@ onUnmounted(() => {
           >已可用</span
         ></span
       ><span
-        ><i class="cap-dot"></i>上下文采集<span class="cap-value"
-          >待接入</span
+        ><i class="cap-dot ready"></i>上下文采集<span class="cap-value"
+          >已接入</span
         ></span
       ><span
-        ><i class="cap-dot"></i>独立 Agent 诊断<span class="cap-value"
-          >待接入</span
+        ><i class="cap-dot ready"></i>独立 Agent 诊断<span class="cap-value"
+          >已接入 · 模拟</span
         ></span
-      ><span class="cap-info">当前支持工单管理与 Worker 进度查看</span>
+      ><span class="cap-info">支持工单管理、只读采集与模拟诊断闭环</span>
     </div>
 
     <div
@@ -660,7 +673,7 @@ onUnmounted(() => {
               :aria-selected="tab === entry[0]"
               aria-controls="detail-content"
               :class="{ selected: tab === entry[0] }"
-              @click="tab = entry[0]"
+              @click="selectTab(entry[0])"
             >
               <AppIcon
                 :name="tabIcons[entry[0]]"
