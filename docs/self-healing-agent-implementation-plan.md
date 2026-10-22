@@ -273,7 +273,9 @@ python -m app.agent_gateway.dispatch # Outbox Dispatcher + Reconciler
 | Session 读取 | `GET /internal/v1/sessions/{id}` 返回有界消息与 Run 列表，供后续 UI 展示，不跨服务读表 | 协议与真实 PostgreSQL 测试 |
 | Session 展示 | 控制面 `GET /api/v1/work-orders/{id}/session` 代理 Agent 服务的 Session 视图；缺失绑定 404、服务不可用 502；工作台分析页展示消息与 Run 历史 | 网关、代理与真实 PostgreSQL 测试 |
 | 浏览器验收 | 真实 API + Agent 服务 + Vite 下用 headless Chrome 打开 `?tab=analysis` / `?tab=context`：诊断、证据表、Session 两条 Run 与消息均来自真实数据；修复了页头“采集/诊断待接入”的过期标识 | 1440px 截图见 `docs/images/pr5-analysis.png`、`pr5-context.png` |
-| 全量回归 | 141 passed（含真实 PostgreSQL），无跳过/失败 | PR1–PR4 回归通过 |
+| 并发交接 | 双 Dispatcher 同时领取同一 Outbox 行只提交一次；双 Reconciler 同时导入只落一次结果与一条完成审计 | 真实 PostgreSQL 竞争测试 |
+| 真实取消 | 真实 Agent 服务：`DIAGNOSING` → 业务取消 → Outbox `CANCELED` → 补发取消 → Agent Run `CANCELED`（`canceled_before_start`） | 端到端演练 |
+| 全量回归 | 144 passed（含真实 PostgreSQL），无跳过/失败 | PR1–PR4 回归通过 |
 
 尚未完成（PR5 剩余）：
 
