@@ -148,6 +148,8 @@ python -m app.agent_service.runner
 
 `DIAGNOSED` 工单可在工作台点击“重新分析”（`POST /api/v1/work-orders/{id}/reanalyze`）：不重新采集，而是把选定的不可变上下文绑定到新的 `analysis_generation` 与新 Run，旧结果保留为历史；`analysis.reanalysis_requested` 审计记录操作原因。
 
+服务还提供有界的 `GET /internal/v1/sessions/{id}`（消息与 Run 历史）以及容量上限：`AGENT_SERVICE_MAX_CONCURRENT_RUNS` 控制同时运行的 Run，`AGENT_SERVICE_MAX_QUEUED_RUNS` 超限时返回 `429`（幂等重放不受限），`AGENT_SERVICE_MAX_RUN_SECONDS` 到时会以 `run_timeout` 结束。
+
 当前引擎为 `mock-deterministic`：只根据已采集证据生成带 `simulated: true` 的结构化摘要与证据引用，不调用模型、不推断根因、不产生命令草案，因此不能当作真实诊断。LangGraph 诊断图与 Checkpointer、真实模型、普通 Chat 迁移属于 PR5 剩余工作（当前环境无法安装 `langgraph`/`langchain`）。内部接口可配置 `AGENT_SERVICE_INTERNAL_TOKEN`，未配置时仅用于本地开发。
 
 ### PR4：真实只读上下文采集

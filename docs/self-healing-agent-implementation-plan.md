@@ -268,7 +268,10 @@ python -m app.agent_gateway.dispatch # Outbox Dispatcher + Reconciler
 | 跨进程联调 | Outbox → Dispatcher → 38900 → Runner → Reconciler：工单 `DIAGNOSED`、Outbox `CONFIRMED`、Session 绑定、13 项证据引用、`simulated=true` | 真实上下文（41 Pod）+ mock 引擎，未调用模型 |
 | 重新分析 | `DIAGNOSED → CONTEXT_READY`：`analysis_generation+1`、新 Outbox 绑定所选不可变上下文、旧结果保留为历史；仅 `DIAGNOSED` 可调用 | 真实 PostgreSQL 6 项测试 |
 | 崩溃窗口 | Agent 已接收但未落地 → 重试沿用同一 `run_id`；结果已取回但未导入 → 恰好导入一次 | 真实 PostgreSQL 2 项测试 |
-| 全量回归 | 128 passed（含真实 PostgreSQL），无跳过/失败 | PR1–PR4 回归通过 |
+| 容量限制 | 全局 `max_concurrent_runs` 限制同时运行的 Run；`max_queued_runs` 超限返回 429 + `Retry-After`，幂等重放不受限 | API 与真实 PostgreSQL 测试 |
+| 运行超时 | 引擎超过 `max_run_seconds` 以 `run_timeout` 失败，不落结果 | 慢引擎测试 |
+| Session 读取 | `GET /internal/v1/sessions/{id}` 返回有界消息与 Run 列表，供后续 UI 展示，不跨服务读表 | 协议与真实 PostgreSQL 测试 |
+| 全量回归 | 134 passed（含真实 PostgreSQL），无跳过/失败 | PR1–PR4 回归通过 |
 
 尚未完成（PR5 剩余）：
 
