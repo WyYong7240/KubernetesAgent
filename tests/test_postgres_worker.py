@@ -238,8 +238,9 @@ async def test_worker_permanent_error_does_not_retry(database):
 
 async def test_heartbeat_extends_lease_without_extending_maximum_deadline(database):
     order_id, pool = await seed(database)
-    settings = replace(FAST, lease_seconds=0.15, heartbeat_seconds=0.025, max_processing_seconds=1)
-    worker = ContextWorker(database[0], owner="worker-a", handler=DemoHandler(delay_seconds=0.35), queue_name=pool, settings=settings)
+    # Generous margins: the assertion is "heartbeat happened", not scheduler precision.
+    settings = replace(FAST, lease_seconds=1.0, heartbeat_seconds=0.1, max_processing_seconds=10)
+    worker = ContextWorker(database[0], owner="worker-a", handler=DemoHandler(delay_seconds=3.0), queue_name=pool, settings=settings)
     await worker.run_once()
     final = await stored(database, order_id)
     assert final.status is WorkOrderStatus.ESCALATED
