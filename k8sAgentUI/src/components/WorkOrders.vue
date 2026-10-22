@@ -60,6 +60,7 @@ const humanActions = computed(() => detail.value?.allowed_actions || []);
 const rootCause = computed(() => payload.value.root_cause || {});
 const context = computed(() => detail.value?.context || null);
 const handover = computed(() => detail.value?.analysis_request || null);
+const diagnosis = computed(() => handover.value?.result || null);
 const contextPayload = computed(() => context.value?.payload || {});
 const contextPods = computed(
   () => contextPayload.value.pods || { count: 0, items: [] },
@@ -77,9 +78,21 @@ const missingSources = computed(() => contextPayload.value.missing || []);
 const tabIcons = {
   overview: "layers",
   context: "activity",
+  analysis: "chat",
   events: "file",
   audit: "clock",
 };
+function handoverLabel(status) {
+  return (
+    {
+      PENDING: "待提交",
+      SUBMITTED: "分析中",
+      CONFIRMED: "已导入",
+      FAILED: "失败",
+      CANCELED: "已取消",
+    }[status] || status
+  );
+}
 function completenessLabel(value) {
   return value === "complete" ? "证据完整" : "部分证据";
 }
@@ -606,6 +619,7 @@ onUnmounted(() => {
               v-for="entry in [
                 ['overview', '概览'],
                 ['context', '故障上下文'],
+                ['analysis', '分析结果'],
                 ['events', '根因事件'],
                 ['audit', '审计时间线'],
               ]"
@@ -745,11 +759,27 @@ onUnmounted(() => {
                   ><AppIcon :name="handover ? 'activity' : 'chat'" :size="22"
                 /></span>
                 <div v-if="handover">
-                  <h4>分析交接已持久化</h4>
+                  <h4>
+                    {{
+                      handover.status === "CONFIRMED"
+                        ? "分析结果已导入"
+                        : handover.status === "SUBMITTED"
+                          ? "分析进行中"
+                          : handover.status === "FAILED"
+                            ? "分析失败"
+                            : "分析交接已排队"
+                    }}
+                  </h4>
                   <p>
-                    上下文 v{{ handover.context_version }} 与 Run
-                    {{ shortId(handover.run_id) }} 已入库；独立 Agent
-                    服务接入后由 PR5 Dispatcher 提交，重试沿用同一 Run。
+                    Session
+                    {{ handover.agent_session_id
+                      ? shortId(handover.agent_session_id)
+                      : "待创建" }}
+                    · Run {{ shortId(handover.run_id) }} ·
+                    {{ handoverLabel(handover.status) }}
+                    <span v-if="handover.imported_at"
+                      >· 导入于 {{ formatTime(handover.imported_at) }}</span
+                    >
                   </p>
                 </div>
                 <div v-else>
@@ -757,7 +787,7 @@ onUnmounted(() => {
                   <p>独立 Agent 服务接入后，每张工单将拥有专属 Session。</p>
                 </div>
                 <span class="planned-tag">{{
-                  handover ? handover.status : "待接入"
+                  handover ? handoverLabel(handover.status) : "待接入"
                 }}</span>
               </div>
               <details class="processing-details">
@@ -801,6 +831,151 @@ onUnmounted(() => {
                   </div>
                 </dl>
               </details>
+            </template>
+            <template v-else-if="tab === 'analysis'">
+              <div v-if="!diagnosis" class="tab-description">
+                <h3>分析结果</h3>
+                <p v-if="!handover">
+                  尚未创建分析交接。工单进入 CONTEXT_READY 后由 Dispatcher
+                  提交给独立 Agent 服务。
+                </p>
+                <p v-else-if="handover.status === 'PENDING'">
+                  交接意图已持久化，等待 Dispatcher 提交。
+                </p>
+                <p v-else-if="handover.status === 'SUBMITTED'">
+                  Agent 服务已接收 Run，后台分析进行中；关闭页面不影响执行。
+                </p>
+                <p v-else>
+                  本次分析未导入结果（{{
+                    handover.last_error_code || handoverLabel(handover.status)
+                  }}）。
+                </p>
+              </div>
+              <template v-else>
+                <div class="tab-description">
+                  <h3>诊断与草案</h3>
+                  <p>
+                    来自独立 Agent 服务；Run 成功不代表故障已修复，草案也未通过执行策略。
+                  </p>
+                </div>
+                <div class="context-summary">
+                  <div class="context-summary-head">
+                    <span
+                      class="context-badge"
+                      :class="{ partial: diagnosis.diagnosis?.simulated }"
+                      >{{
+                        diagnosis.diagnosis?.simulated
+                          ? "模拟引擎输出"
+                          : "模型输出"
+                      }}</span
+                    >
+                    <span class="context-meta">v{{ diagnosis.output_version }}</span>
+                    <span class="context-meta">{{
+                      diagnosis.diagnosis?.engine || "unknown"
+                    }}</span>
+                    <span v-if="handover.imported_at" class="context-meta">{{
+                      formatTime(handover.imported_at)
+                    }}</span>
+                  </div>
+                  <p>{{ diagnosis.diagnosis?.summary }}</p>
+                  <p
+                    v-if="diagnosis.diagnosis?.disclaimer"
+                    class="context-missing"
+                  >
+                    {{ diagnosis.diagnosis.disclaimer }}
+                  </p>
+                </div>
+                <div class="context-meta-grid">
+                  <div>
+                    <label>Session</label
+                    ><strong class="mono">{{
+                      handover.agent_session_id || "未绑定"
+                    }}</strong>
+                  </div>
+                  <div>
+                    <label>Run</label
+                    ><strong class="mono">{{ handover.run_id }}</strong>
+                  </div>
+                  <div>
+                    <label>上下文版本</label
+                    ><strong>v{{ handover.context_version }}</strong>
+                  </div>
+                  <div>
+                    <label>输入哈希</label
+                    ><strong class="mono"
+                      >{{ handover.input_hash.slice(0, 24) }}…</strong
+                    >
+                  </div>
+                  <div>
+                    <label>Pod / 事件</label
+                    ><strong
+                      >{{
+                        diagnosis.diagnosis?.observations?.pods ?? "-"
+                      }}
+                      /
+                      {{
+                        diagnosis.diagnosis?.observations?.events ?? "-"
+                      }}</strong
+                    >
+                  </div>
+                  <div>
+                    <label>缺失来源</label
+                    ><strong>{{
+                      (diagnosis.diagnosis?.missing_information || []).join(
+                        "、",
+                      ) || "无"
+                    }}</strong>
+                  </div>
+                </div>
+                <h3 class="section-heading">
+                  证据引用<span>EVIDENCE REFS</span>
+                </h3>
+                <div class="ref-chips">
+                  <span
+                    v-for="ref in diagnosis.evidence_refs"
+                    :key="ref"
+                    class="ref-chip mono"
+                    >{{ ref }}</span
+                  >
+                  <span v-if="!diagnosis.evidence_refs?.length" class="context-note"
+                    >无证据引用</span
+                  >
+                </div>
+                <h3 class="section-heading">
+                  命令草案<span>COMMAND DRAFTS</span>
+                </h3>
+                <p
+                  v-if="!diagnosis.command_drafts?.length"
+                  class="context-note"
+                >
+                  本次结果没有命令草案（mock 引擎不生成草案；真实诊断接入后才会出现）。
+                </p>
+                <table v-else class="evidence-table">
+                  <thead>
+                    <tr>
+                      <th>命令</th>
+                      <th>目标</th>
+                      <th>风险</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr
+                      v-for="(draft, index) in diagnosis.command_drafts"
+                      :key="index"
+                    >
+                      <td class="mono">
+                        {{ draft.display_command || draft.command || "-" }}
+                      </td>
+                      <td>{{ draft.target || "-" }}</td>
+                      <td>{{ draft.risk_level || "-" }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+                <details class="context-detail">
+                  <summary>原始诊断 JSON</summary>
+                  <pre>{{ JSON.stringify(diagnosis, null, 2) }}</pre>
+                </details>
+              </template>
             </template>
             <template v-else-if="tab === 'events'">
               <div class="tab-description">

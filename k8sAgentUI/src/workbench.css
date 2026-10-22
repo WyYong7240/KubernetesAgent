@@ -1701,3 +1701,19 @@
     display: none;
   }
 }
+
+/* PR5: analysis result panel */
+.ref-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0 18px;
+}
+.ref-chip {
+  padding: 3px 7px;
+  border-radius: 4px;
+  background: #f1f5f8;
+  border: 1px solid #e4ebf0;
+  color: #52697f;
+  font-size: 9px;
+}
