@@ -230,26 +230,17 @@ class ContextCollector:
             payload["missing"].append("payload_truncated")
         completeness = ContextCompleteness.PARTIAL if errors or truncated else ContextCompleteness.COMPLETE
         collected_at = self._now()
-        context_hash = _canonical_hash(
-            {
-                "schema_version": SCHEMA_VERSION,
-                "scope": payload["scope"],
-                "target": {
-                    "uid": payload["target"].get("uid"),
-                    "resource_version": payload["target"].get("resource_version"),
-                },
-                "payload": payload,
-                "evidence": [
-                    [item["id"], item["source"], item["operation"], item["status"], item.get("error_code")]
-                    for item in recorder.items
-                ],
-            }
-        )
+        # The Agent-service contract binds analyses to a canonical hash of the exact
+        # evidence snapshot it receives, so hash the redacted snapshot (payload + evidence).
+        redacted_payload = redact_context_value(payload)
+        redacted_evidence = redact_context_value(recorder.items)
+        snapshot = {**redacted_payload, "evidence": redacted_evidence}
+        context_hash = _canonical_hash(snapshot)
         return CollectionOutcome(
             scope=scope,
             completeness=completeness,
-            payload=redact_context_value(payload),
-            evidence=recorder.items,
+            payload=redacted_payload,
+            evidence=redacted_evidence,
             errors=errors,
             collected_at=collected_at,
             context_hash=context_hash,

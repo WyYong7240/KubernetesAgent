@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 import pytest
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
@@ -145,7 +146,7 @@ async def test_worker_persists_context_status_audit_and_outbox_atomically(databa
     assert requests[0].status is AnalysisRequestStatus.PENDING
     assert requests[0].context_version == 1
     assert requests[0].context_hash == contexts[0].context_hash
-    assert requests[0].analysis_generation == 0
+    assert requests[0].analysis_generation == 1
     assert str(requests[0].run_id) in [
         entry.details.get("run_id") for entry in order.audit_events if entry.event_type is AuditEventType.CONTEXT_COLLECTED
     ]
@@ -208,7 +209,7 @@ async def test_manual_retry_bumps_generation_and_supersedes_old_handover(databas
         retried = await WorkOrderService(session).retry(order_id, actor_id="operator-1")
     assert retried.status is WorkOrderStatus.QUEUED
     assert retried.attempt_count == 1
-    assert retried.analysis_generation == 1
+    assert retried.analysis_generation == 2
 
     _, requests = await rows(database)
     assert [request.status for request in requests] == [AnalysisRequestStatus.FAILED]
@@ -220,7 +221,7 @@ async def test_manual_retry_bumps_generation_and_supersedes_old_handover(databas
 
     contexts, requests = await rows(database)
     assert [context.version for context in contexts] == [1, 2]
-    assert [request.analysis_generation for request in requests] == [0, 1]
+    assert [request.analysis_generation for request in requests] == [1, 2]
     assert requests[1].status is AnalysisRequestStatus.PENDING
     assert requests[1].run_id != requests[0].run_id
     assert requests[1].context_version == 2
@@ -270,10 +271,7 @@ async def test_crash_inside_persist_rolls_back_context_and_outbox(database):
 
     @dataclass(frozen=True, slots=True)
     class ExplodingContext:
-        outcome: object
-        run_id: object
-        input_payload: dict
-        input_hash: str
+        ready: object
         target_status: WorkOrderStatus = WorkOrderStatus.CONTEXT_READY
 
         @property
@@ -285,7 +283,7 @@ async def test_crash_inside_persist_rolls_back_context_and_outbox(database):
             raise RuntimeError("simulated crash between context and status commit")
 
     with pytest.raises(RuntimeError):
-        await q.complete(claim, ExplodingContext(result.outcome, result.run_id, result.input_payload, result.input_hash))
+        await q.complete(claim, ExplodingContext(result))
 
     contexts, requests = await rows(database)
     assert contexts == []
@@ -314,7 +312,7 @@ async def test_outbox_generation_is_unique_per_work_order(database):
                     fault_context_id=contexts[0].id,
                     run_id=uuid4(),
                     attempt_count=0,
-                    analysis_generation=0,
+                    analysis_generation=1,
                     context_version=1,
                     context_hash=contexts[0].context_hash,
                     input_hash="x" * 64,
@@ -340,4 +338,6 @@ async def test_downgrade_is_refused_while_context_audits_exist(database):
     async with database[0]() as session:
         from sqlalchemy import text
 
-        assert await session.scalar(text("SELECT version_num FROM alembic_version")) == "20261021_0003"
+        assert await session.scalar(text("SELECT version_num FROM alembic_version")) == (
+            ScriptDirectory.from_config(config).get_current_head()
+        )

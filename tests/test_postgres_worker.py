@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 import httpx
 import pytest
 from sqlalchemy import func, select, text, update
@@ -481,4 +482,5 @@ async def test_downgrade_does_not_delete_immutable_worker_audits(database):
             await connection.run_sync(downgrade)
     async with database[0]() as session:
         # The whole downgrade command rolls back, so the database stays at the current head.
-        assert await session.scalar(text("SELECT version_num FROM alembic_version")) == "20261021_0003"
+        head = ScriptDirectory.from_config(config).get_current_head()
+        assert await session.scalar(text("SELECT version_num FROM alembic_version")) == head

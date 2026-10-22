@@ -49,9 +49,9 @@ async def test_detail_without_context_is_unchanged(session: AsyncSession) -> Non
     assert detail.root_cause_events
     assert detail.analysis_generation == 0
 
-
 async def test_detail_exposes_context_evidence_and_handover(session: AsyncSession) -> None:
     _, order, _ = await WorkOrderService(session).ingest_event(event())
+    order.analysis_generation = 1
     context = FaultContext(
         work_order_id=order.id,
         version=1,
@@ -88,7 +88,7 @@ async def test_detail_exposes_context_evidence_and_handover(session: AsyncSessio
             fault_context_id=context.id,
             run_id=run_id,
             attempt_count=0,
-            analysis_generation=0,
+            analysis_generation=1,
             context_version=1,
             context_hash=context.context_hash,
             input_hash="b" * 64,
@@ -114,3 +114,4 @@ async def test_detail_exposes_context_evidence_and_handover(session: AsyncSessio
     assert detail.analysis_request.status is AnalysisRequestStatus.PENDING
     assert detail.analysis_request.context_version == 1
     assert detail.analysis_request.run_id == run_id
+    assert detail.analysis_generation == 1
