@@ -1,4 +1,5 @@
 """Outbox dispatch, result import and cancellation against real PostgreSQL."""
+import asyncio
 
 from datetime import UTC, datetime, timedelta
 import os
@@ -452,3 +453,52 @@ async def test_session_view_requires_a_bound_agent_session(database):
     async with database[0]() as session:
         with pytest.raises(WorkOrderStateError):
             await load_work_order_session(session, order_id, gateway)
+
+async def test_concurrent_dispatchers_submit_once(database):
+    await seed_context(database)
+    gateway = FakeGateway()
+    first = AnalysisDispatcher(database[0], owner="dispatcher-a", settings=DISPATCH, gateway=gateway)
+    second = AnalysisDispatcher(database[0], owner="dispatcher-b", settings=DISPATCH, gateway=gateway)
+
+    results = await asyncio.gather(first.dispatch_once(), second.dispatch_once())
+    assert sum(results) == 1
+    # The SKIP LOCKED lease lets exactly one dispatcher hand the run over.
+    assert len(gateway.submitted) == 1
+    assert (await outbox(database)).status is AnalysisRequestStatus.SUBMITTED
+
+
+async def test_concurrent_reconcilers_import_once(database):
+    order_id = await seed_context(database)
+    gateway = FakeGateway()
+    first = AnalysisDispatcher(database[0], owner="dispatcher-a", settings=DISPATCH, gateway=gateway)
+    assert await first.dispatch_once() is True
+    row = await outbox(database)
+    result = await MockDiagnosisEngine().run(AnalysisRequest.model_validate(row.input_payload))
+    gateway.snapshot = make_snapshot(row, state=AnalysisState.SUCCEEDED, result=result)
+
+    second = AnalysisDispatcher(database[0], owner="dispatcher-b", settings=DISPATCH, gateway=gateway)
+    results = await asyncio.gather(first.reconcile_once(), second.reconcile_once())
+    assert sum(results) == 1
+    stored = await order(database, order_id)
+    completed = [event for event in stored.audit_events if event.event_type is AuditEventType.ANALYSIS_COMPLETED]
+    assert len(completed) == 1
+    assert (await outbox(database)).status is AnalysisRequestStatus.CONFIRMED
+
+
+async def test_cancel_after_dispatch_reaches_the_service_once(database):
+    order_id = await seed_context(database)
+    gateway = FakeGateway()
+    dispatcher = AnalysisDispatcher(database[0], owner="dispatcher-a", settings=DISPATCH, gateway=gateway)
+    assert await dispatcher.dispatch_once() is True
+    row = await outbox(database)
+    gateway.snapshot = make_snapshot(row, state=AnalysisState.CANCELED, error_code="canceled_before_start")
+
+    async with database[0]() as session:
+        await WorkOrderService(session).cancel(order_id, actor_id="operator-1")
+    assert (await outbox(database)).status is AnalysisRequestStatus.CANCELED
+
+    assert await dispatcher.cancel_once() is True
+    assert len(gateway.canceled) == 1
+    assert (await outbox(database)).cancel_sent_at is not None
+    # A second loop must not resend the cancel.
+    assert await dispatcher.cancel_once() is False
