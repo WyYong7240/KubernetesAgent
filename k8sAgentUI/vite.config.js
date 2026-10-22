@@ -14,7 +14,7 @@ export default defineConfig(({ mode }) => {
           changeOrigin: true,
         },
         "/api/chat": {
-          target: env.CHAT_API_TARGET || "http://127.0.0.1:38888",
+          target: env.CHAT_API_TARGET || "http://127.0.0.1:38900",
           changeOrigin: true,
         },
       },

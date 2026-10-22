@@ -48,6 +48,13 @@ class AgentServiceSettings:
     model_api_key: str | None = None
     model_timeout_seconds: float = 60
     chat_history_limit: int = 20
+    mcp_url: str | None = None
+    prometheus_url: str | None = None
+    allowed_namespaces: tuple[str, ...] = ()
+    max_chat_steps: int = 4
+    max_chat_tool_calls: int = 6
+    mcp_timeout_seconds: float = 10
+    prometheus_timeout_seconds: float = 10
 
     def __post_init__(self) -> None:
         for name in ("lease_seconds", "max_run_seconds", "poll_seconds"):
@@ -76,6 +83,18 @@ class AgentServiceSettings:
             raise ValueError("checkpoint_dsn must be a postgresql:// DSN (psycopg, not asyncpg)")
         if not 1 <= self.chat_history_limit <= 100:
             raise ValueError("chat_history_limit must be between 1 and 100")
+        for url_name in ("mcp_url", "prometheus_url"):
+            url = getattr(self, url_name)
+            if url and not url.startswith(("http://", "https://")):
+                raise ValueError(f"{url_name} must be an http(s) URL")
+        if not 1 <= self.max_chat_steps <= 10:
+            raise ValueError("max_chat_steps must be between 1 and 10")
+        if not 1 <= self.max_chat_tool_calls <= 20:
+            raise ValueError("max_chat_tool_calls must be between 1 and 20")
+        for timeout_name in ("mcp_timeout_seconds", "prometheus_timeout_seconds"):
+            timeout = getattr(self, timeout_name)
+            if not math.isfinite(timeout) or timeout <= 0:
+                raise ValueError(f"{timeout_name} must be finite and positive")
 
     @classmethod
     def from_environment(cls, env_file: Path | None = None) -> "AgentServiceSettings":
@@ -118,4 +137,21 @@ class AgentServiceSettings:
             model_api_key=(values.get("AGENT_MODEL_API_KEY") or values.get("DEEPSEEK_API_KEY") or "").strip() or None,
             model_timeout_seconds=number("model_timeout_seconds", defaults.model_timeout_seconds),
             chat_history_limit=number("chat_history_limit", defaults.chat_history_limit, integer=True),
+            mcp_url=(values.get("AGENT_MCP_URL") or values.get("CONTEXT_MCP_URL") or "").strip().rstrip("/") or None,
+            prometheus_url=(
+                values.get("AGENT_PROMETHEUS_URL") or values.get("CONTEXT_PROMETHEUS_URL") or ""
+            ).strip().rstrip("/") or None,
+            allowed_namespaces=tuple(
+                item.strip()
+                for item in (
+                    values.get("AGENT_ALLOWED_NAMESPACES") or values.get("CONTEXT_ALLOWED_NAMESPACES") or ""
+                ).split(",")
+                if item.strip()
+            ),
+            max_chat_steps=number("max_chat_steps", defaults.max_chat_steps, integer=True),
+            max_chat_tool_calls=number("max_chat_tool_calls", defaults.max_chat_tool_calls, integer=True),
+            mcp_timeout_seconds=number("mcp_timeout_seconds", defaults.mcp_timeout_seconds),
+            prometheus_timeout_seconds=number(
+                "prometheus_timeout_seconds", defaults.prometheus_timeout_seconds
+            ),
         )

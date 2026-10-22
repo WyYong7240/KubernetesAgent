@@ -16,17 +16,17 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 from app.agent_service.config import AgentServiceSettings
 from app.agent_service.main import create_app
 from app.db.models import AgentMessage, AgentSession
-from test_agent_chat import StubChatModel
+from test_agent_chat import StubAgent
 
 
 pytestmark = pytest.mark.postgres
 ROOT = Path(__file__).resolve().parents[1]
 
 
-class SlowStub(StubChatModel):
-    async def reply(self, messages):
+class SlowStubAgent(StubAgent):
+    async def respond(self, history, message):
         await asyncio.sleep(0.05)
-        return await super().reply(messages)
+        return await super().respond(history, message)
 
 
 @pytest.fixture
@@ -54,7 +54,7 @@ async def chat_api(request):
         app = create_app(settings)
         app.state.agent_settings = settings
         app.state.session_factory = sessions
-        app.state.chat_model = SlowStub()
+        app.state.chat_agent = SlowStubAgent()
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://agent") as client:
             yield client, sessions

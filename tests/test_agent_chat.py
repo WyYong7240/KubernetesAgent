@@ -14,15 +14,15 @@ from app.db.models import AgentMessage, AgentSession
 from app.models.enums import AgentMessageRole
 
 
-class StubChatModel:
+class StubAgent:
     name = "stub"
     simulated = False
 
     def __init__(self):
-        self.calls: list[list[dict[str, str]]] = []
+        self.calls: list[tuple[list[dict], str]] = []
 
-    async def reply(self, messages):
-        self.calls.append(messages)
+    async def respond(self, history, message):
+        self.calls.append(([dict(item) for item in history], message))
         return f"stub reply {len(self.calls)}"
 
 
@@ -38,16 +38,16 @@ async def chat_app():
     app = create_app(settings)
     app.state.agent_settings = settings
     app.state.session_factory = sessions
-    model = StubChatModel()
-    app.state.chat_model = model
+    agent = StubAgent()
+    app.state.chat_agent = agent
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://agent") as client:
-        yield client, sessions, model, app
+        yield client, sessions, agent, app
     await engine.dispose()
 
 
 async def test_first_turn_creates_chat_session(chat_app):
-    client, sessions, model, _ = chat_app
+    client, sessions, agent, _ = chat_app
     response = await client.post("/api/chat", json={"message": "hello", "thread_id": "thread-1"})
     assert response.status_code == 200
     assert response.json()["reply"] == "stub reply 1"
@@ -59,21 +59,20 @@ async def test_first_turn_creates_chat_session(chat_app):
         assert stored.external_thread_id == "thread-1"
         messages = list((await session.scalars(select(AgentMessage).order_by(AgentMessage.sequence))).all())
     assert [(m.role.value, m.content) for m in messages] == [("user", "hello"), ("assistant", "stub reply 1")]
-    assert model.calls[0][0]["role"] == "system"
-    assert model.calls[0][-1] == {"role": "user", "content": "hello"}
+    assert agent.calls[0] == ([], "hello")
 
 
 async def test_same_thread_reuses_session_and_history(chat_app):
-    client, sessions, model, _ = chat_app
+    client, sessions, agent, _ = chat_app
     await client.post("/api/chat", json={"message": "first", "thread_id": "thread-1"})
     await client.post("/api/chat", json={"message": "second", "thread_id": "thread-1"})
     async with sessions() as session:
         assert await session.scalar(select(func.count(AgentSession.id))) == 1
         messages = list((await session.scalars(select(AgentMessage).order_by(AgentMessage.sequence))).all())
     assert [m.content for m in messages] == ["first", "stub reply 1", "second", "stub reply 2"]
-    # The second call sees the first exchange as bounded history.
-    history = [item["content"] for item in model.calls[1]]
-    assert "first" in history and "stub reply 1" in history
+    history, message = agent.calls[1]
+    assert message == "second"
+    assert [item["content"] for item in history] == ["first", "stub reply 1"]
 
 
 async def test_different_threads_get_separate_sessions(chat_app):
@@ -86,7 +85,7 @@ async def test_different_threads_get_separate_sessions(chat_app):
 
 async def test_missing_model_fails_closed(chat_app):
     client, _, _, app = chat_app
-    app.state.chat_model = None
+    app.state.chat_agent = None
     response = await client.post("/api/chat", json={"message": "hello", "thread_id": "thread-1"})
     assert response.status_code == 503
     assert "not configured" in response.json()["detail"]
@@ -105,8 +104,8 @@ async def test_history_is_bounded_by_setting():
     app = create_app(settings)
     app.state.agent_settings = settings
     app.state.session_factory = sessions
-    model = StubChatModel()
-    app.state.chat_model = model
+    agent = StubAgent()
+    app.state.chat_agent = agent
 
     async with sessions() as session:
         agent_session = AgentSession(
@@ -130,9 +129,9 @@ async def test_history_is_bounded_by_setting():
     async with httpx.AsyncClient(transport=transport, base_url="http://agent") as client:
         response = await client.post("/api/chat", json={"message": "new", "thread_id": "bounded"})
     assert response.status_code == 200
-    # system + two bounded history messages + the new user message
-    assert len(model.calls[0]) == 4
-    assert [item["content"] for item in model.calls[0][1:]] == ["old-5", "old-6", "new"]
+    history, message = agent.calls[0]
+    assert message == "new"
+    assert [item["content"] for item in history] == ["old-5", "old-6"]
     await engine.dispose()
 
 

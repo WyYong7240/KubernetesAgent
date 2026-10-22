@@ -1,36 +1,38 @@
 from __future__ import annotations
 
+import json
 from typing import Any, Protocol
 
 from app.agent_service.config import AgentServiceSettings
 from app.agent_service.errors import ChatUnavailable
 from app.agent_service.llm_http import build_http_clients
+from app.agent_service.tools import ReadOnlyTools, ToolCall
 
 
-class ChatModel(Protocol):
-    """Conversational model boundary; returns plain text, never tool calls."""
+SYSTEM_PROMPT = (
+    "你是 Kubernetes 运维助手。只能使用提供的只读工具获取集群证据；不要声称执行了写操作。"
+    "证据不足时明确说明缺少什么，不编造资源状态。回答使用简洁中文，必要时给出表格。"
+)
 
+
+class ToolCallingModel(Protocol):
     name: str
     simulated: bool
 
-    async def reply(self, messages: list[dict[str, str]]) -> str: ...
+    async def complete(
+        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+    ) -> tuple[str | None, list[ToolCall]]: ...
 
 
-class UnavailableChatModel:
-    """Used when no real model credentials are configured.
-
-    Returning a canned answer here would fake a capability, so chat fails closed
-    with ``model_not_configured`` until a provider is configured.
-    """
-
+class UnavailableToolCallingModel:
     name = "unavailable"
     simulated = False
 
-    async def reply(self, messages: list[dict[str, str]]) -> str:
+    async def complete(self, messages, tools):
         raise ChatUnavailable("model_not_configured")
 
 
-class OpenAIChatModel:
+class OpenAIToolCallingModel:
     simulated = False
 
     def __init__(self, *, model_name: str, base_url: str, api_key: str, timeout_seconds: float = 60):
@@ -49,43 +51,98 @@ class OpenAIChatModel:
             http_async_client=http_async_client,
         )
 
-    async def reply(self, messages: list[dict[str, str]]) -> str:
+    async def complete(self, messages, tools):
+        bound = self._chat.bind_tools(tools) if tools else self._chat
         try:
-            result = await self._chat.ainvoke(messages)
-        except Exception as error:  # noqa: BLE001 - classified into a bounded code
+            result = await bound.ainvoke(messages)
+        except Exception as error:  # noqa: BLE001 - bounded codes only
             if "timeout" in type(error).__name__.lower() or isinstance(error, TimeoutError):
                 raise ChatUnavailable("model_timeout") from error
             raise ChatUnavailable("model_unavailable") from error
-        content = result.content if isinstance(result.content, str) else str(result.content)
-        return content[:8000]
+        content = result.content if isinstance(result.content, str) else str(result.content or "")
+        calls = []
+        for index, call in enumerate(getattr(result, "tool_calls", []) or []):
+            calls.append(
+                ToolCall(
+                    id=str(call.get("id") or f"call-{index}"),
+                    name=str(call.get("name") or ""),
+                    arguments=dict(call.get("args") or {}),
+                )
+            )
+        return (content or None), calls
 
 
-SYSTEM_PROMPT = (
-    "你是 Kubernetes 运维助手。只依据用户提供的信息和工具证据回答；"
-    "不确定时明确说明缺少什么证据，不编造资源状态，也不执行写操作。"
-)
+class ChatAgent:
+    """Bounded tool loop over admitted read-only tools; writes are impossible here."""
+
+    def __init__(
+        self,
+        model: ToolCallingModel,
+        tools: ReadOnlyTools,
+        *,
+        max_steps: int = 4,
+        max_tool_calls: int = 6,
+    ):
+        self.model = model
+        self.tools = tools
+        self.max_steps = max_steps
+        self.max_tool_calls = max_tool_calls
+
+    async def respond(self, history: list[dict[str, Any]], message: str) -> str:
+        messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+        messages.extend(history)
+        messages.append({"role": "user", "content": message})
+        used_calls = 0
+        for _ in range(self.max_steps):
+            content, calls = await self.model.complete(messages, self.tools.specs())
+            if not calls:
+                return content or "（模型未返回内容）"
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": content or "",
+                    "tool_calls": [
+                        {
+                            "id": call.id,
+                            "type": "function",
+                            "function": {
+                                "name": call.name,
+                                "arguments": json.dumps(call.arguments, ensure_ascii=False),
+                            },
+                        }
+                        for call in calls
+                    ],
+                }
+            )
+            for call in calls:
+                if used_calls >= self.max_tool_calls:
+                    return "工具调用次数已达上限，请缩小问题范围后重试。"
+                used_calls += 1
+                result = await self.tools.execute(call.name, call.arguments)
+                messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
+        return "已达到最大推理轮次，请缩小问题范围后重试。"
 
 
-def build_chat_model(settings: AgentServiceSettings) -> ChatModel:
-    if settings.model == "openai" and settings.model_api_key and settings.model_base_url:
-        return OpenAIChatModel(
-            model_name=settings.model_name or "deepseek-chat",
-            base_url=settings.model_base_url,
-            api_key=settings.model_api_key,
-            timeout_seconds=settings.model_timeout_seconds,
-        )
-    return UnavailableChatModel()
+class UnavailableChatAgent:
+    name = "unavailable"
+    simulated = False
+
+    async def respond(self, history, message):
+        raise ChatUnavailable("model_not_configured")
 
 
-def chat_messages(history: list[dict[str, Any]], message: str) -> list[dict[str, str]]:
-    """System prompt + bounded stored history + the new user message."""
-    messages: list[dict[str, str]] = [{"role": "system", "content": SYSTEM_PROMPT}]
-    for item in history:
-        role = item.get("role")
-        if role not in {"user", "assistant"}:
-            continue
-        content = str(item.get("content") or "").strip()
-        if content:
-            messages.append({"role": role, "content": content[:8000]})
-    messages.append({"role": "user", "content": message})
-    return messages
+def build_chat_agent(settings: AgentServiceSettings) -> ChatAgent | UnavailableChatAgent:
+    if not settings.model_api_key or not settings.model_base_url:
+        return UnavailableChatAgent()
+    model = OpenAIToolCallingModel(
+        model_name=settings.model_name or "deepseek-chat",
+        base_url=settings.model_base_url,
+        api_key=settings.model_api_key,
+        timeout_seconds=settings.model_timeout_seconds,
+    )
+    return ChatAgent(
+        model,
+        ReadOnlyTools(settings),
+        max_steps=settings.max_chat_steps,
+        max_tool_calls=settings.max_chat_tool_calls,
+    )

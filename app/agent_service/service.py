@@ -19,7 +19,7 @@ from app.agent_gateway.contracts import (
     AnalysisState,
     RunBinding,
 )
-from app.agent_service.chat import ChatModel, chat_messages
+from app.agent_service.chat import ChatAgent
 from app.agent_service.config import AgentServiceSettings
 from app.db.models import AgentMessage, AgentSession, AnalysisRun
 from app.models.enums import AgentMessageRole, AgentSessionType, AnalysisRunStatus
@@ -45,7 +45,7 @@ class RunClaim:
 
 async def chat_turn(
     session: AsyncSession,
-    model: ChatModel,
+    agent: ChatAgent,
     *,
     thread_id: str,
     message: str,
@@ -103,7 +103,7 @@ async def chat_turn(
             sequence=next_sequence,
         )
     )
-    reply = await model.reply(chat_messages(history, message))
+    reply = await agent.respond(history, message)
     session.add(
         AgentMessage(
             session_id=agent_session.id,

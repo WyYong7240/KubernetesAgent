@@ -2,7 +2,7 @@
 
 import httpx
 
-from app.agent_service.chat import OpenAIChatModel
+from app.agent_service.chat import OpenAIToolCallingModel
 from app.agent_service.config import AgentServiceSettings
 from app.agent_service.llm_http import build_http_clients, proxy_for
 from app.agent_service.model import OpenAIDiagnosisModel, build_model
@@ -38,7 +38,7 @@ def test_model_construction_survives_bracketed_no_proxy(monkeypatch):
     )
     assert model.name == "openai:deepseek-chat"
 
-    chat = OpenAIChatModel(
+    chat = OpenAIToolCallingModel(
         model_name="deepseek-chat",
         base_url="https://api.deepseek.com",
         api_key="sk-test",

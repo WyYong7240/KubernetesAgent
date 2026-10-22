@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.agent_service.api import chat_router, router as internal_router
-from app.agent_service.chat import build_chat_model
+from app.agent_service.chat import build_chat_agent
 from app.agent_service.config import AgentServiceSettings
 from app.db.session import create_session_factory
 
@@ -27,7 +27,7 @@ def create_app(settings: AgentServiceSettings | None = None) -> FastAPI:
         app.state.agent_settings = runtime
         app.state.engine = None
         app.state.session_factory = None
-        app.state.chat_model = build_chat_model(runtime)
+        app.state.chat_agent = build_chat_agent(runtime)
         if runtime.database_url:
             engine, session_factory = create_session_factory(runtime.database_url)
             app.state.engine = engine

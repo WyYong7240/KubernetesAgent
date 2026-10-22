@@ -18,7 +18,7 @@ from app.agent_gateway.contracts import (
     AnalysisRunNotFoundError,
     AnalysisSnapshot,
 )
-from app.agent_service.chat import build_chat_model
+from app.agent_service.chat import build_chat_agent
 from app.agent_service.config import AgentServiceSettings
 from app.agent_service.errors import ChatUnavailable
 from app.agent_service.service import (
@@ -204,15 +204,15 @@ async def chat(
     Chat fails closed when no model is configured instead of returning canned text.
     """
     settings = service_settings(request)
-    model = getattr(request.app.state, "chat_model", None)
-    if model is None:
-        model = build_chat_model(settings)
+    agent = getattr(request.app.state, "chat_agent", None)
+    if agent is None:
+        agent = build_chat_agent(settings)
     try:
         try:
             async with session.begin():
                 reply, _ = await chat_turn(
                     session,
-                    model,
+                    agent,
                     thread_id=payload.thread_id,
                     message=payload.message,
                     history_limit=settings.chat_history_limit,
@@ -222,7 +222,7 @@ async def chat(
             async with session.begin():
                 reply, _ = await chat_turn(
                     session,
-                    model,
+                    agent,
                     thread_id=payload.thread_id,
                     message=payload.message,
                     history_limit=settings.chat_history_limit,
