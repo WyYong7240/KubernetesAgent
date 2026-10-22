@@ -216,3 +216,31 @@ class WorkOrderDetailResponse(WorkOrderResponse):
     audit_events: list[AuditEventResponse]
     context: FaultContextResponse | None = None
     analysis_request: AnalysisRequestResponse | None = None
+
+class SessionMessageResponse(BaseModel):
+    role: str
+    content: str
+    run_id: UUID | None = None
+    sequence: int
+    created_at: datetime
+
+
+class SessionRunResponse(BaseModel):
+    run_id: UUID
+    status: str
+    attempts: int
+    context_version: int
+    created_at: datetime
+    finished_at: datetime | None = None
+    result_version: int | None = None
+    error_code: str | None = None
+
+
+class WorkOrderSessionResponse(BaseModel):
+    """Read-only projection of the Agent session bound to a work order."""
+
+    work_order_id: UUID
+    agent_session_id: str
+    run_id: UUID
+    messages: list[SessionMessageResponse]
+    runs: list[SessionRunResponse]

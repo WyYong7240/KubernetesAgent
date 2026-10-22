@@ -5,6 +5,9 @@ from uuid import UUID
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent_gateway.client import GatewayUnavailable, HttpAgentGateway
+from app.agent_gateway.contracts import AnalysisRunNotFoundError
+from app.agent_gateway.dispatch import DispatchSettings
 from app.api.dependencies import verify_dagger_signature
 from app.db.models import WorkOrder
 from app.db.session import get_session
@@ -21,11 +24,15 @@ from app.models.api import (
     WorkOrderActionRequest,
     WorkOrderPageResponse,
     WorkOrderReanalysisRequest,
+    WorkOrderSessionResponse,
     WorkOrderSummaryResponse,
+    SessionMessageResponse,
+    SessionRunResponse,
 )
 from app.models.enums import WorkOrderStatus
 from app.work_orders.transitions import allowed_manual_actions
 from app.work_orders.service import WorkOrderNotFoundError, WorkOrderService, WorkOrderStateError
+from app.work_orders.session_view import load_work_order_session
 
 router = APIRouter(prefix="/api/v1", tags=["work-orders"])
 
@@ -245,6 +252,44 @@ async def retry_work_order(
     session: AsyncSession = Depends(get_session),
 ) -> WorkOrderResponse:
     return await change_state_response("retry", work_order_id, x_actor_id, session, action.reason if action else None)
+
+
+@router.get("/work-orders/{work_order_id}/session", response_model=WorkOrderSessionResponse)
+async def get_work_order_session(
+    work_order_id: UUID,
+    session: AsyncSession = Depends(get_session),
+) -> WorkOrderSessionResponse:
+    dispatch = DispatchSettings.from_environment()
+    gateway = HttpAgentGateway(
+        dispatch.agent_service_url,
+        token=dispatch.internal_token,
+        timeout=dispatch.request_timeout_seconds,
+    )
+    try:
+        payload = await load_work_order_session(session, work_order_id, gateway)
+    except WorkOrderNotFoundError as error:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Work order not found.") from error
+    except WorkOrderStateError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Agent session is not available yet."
+        ) from error
+    except AnalysisRunNotFoundError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Agent session not found at the service."
+        ) from error
+    except GatewayUnavailable as error:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY, detail="Agent service is unavailable."
+        ) from error
+    finally:
+        await gateway.close()
+    return WorkOrderSessionResponse(
+        work_order_id=payload["work_order_id"],
+        agent_session_id=payload["agent_session_id"],
+        run_id=payload["run_id"],
+        messages=[SessionMessageResponse.model_validate(item) for item in payload["messages"]],
+        runs=[SessionRunResponse.model_validate(item) for item in payload["runs"]],
+    )
 
 
 @router.post("/work-orders/{work_order_id}/reanalyze", response_model=WorkOrderResponse)

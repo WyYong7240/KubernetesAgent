@@ -15,6 +15,7 @@ from app.work_orders.service import redact_sensitive_values
 SUBMIT_PATH = "/internal/v1/analysis-runs"
 RUN_PATH = "/internal/v1/analysis-runs/{run_id}"
 CANCEL_PATH = "/internal/v1/analysis-runs/{run_id}/cancel"
+SESSION_PATH = "/internal/v1/sessions/{session_id}"
 
 
 def canonical_hash(value: Any) -> str:

@@ -12,7 +12,7 @@ from app.agent_gateway.contracts import (
     AnalysisRunNotFoundError,
     AnalysisSnapshot,
 )
-from app.agent_gateway.contracts import CANCEL_PATH, RUN_PATH, SUBMIT_PATH
+from app.agent_gateway.contracts import CANCEL_PATH, RUN_PATH, SUBMIT_PATH, SESSION_PATH
 
 
 class GatewayUnavailable(RuntimeError):
@@ -97,3 +97,7 @@ class HttpAgentGateway:
     async def cancel(self, run_id: UUID) -> AnalysisSnapshot:
         response = await self._request("POST", CANCEL_PATH.format(run_id=run_id))
         return AnalysisSnapshot.model_validate(self._json(response))
+
+    async def session_view(self, session_id: UUID) -> dict[str, Any]:
+        response = await self._request("GET", SESSION_PATH.format(session_id=session_id))
+        return self._json(response)
