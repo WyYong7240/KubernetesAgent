@@ -52,8 +52,17 @@ Vite 开发代理将 `/api/v1` 转发至 `CONTROL_API_TARGET`（默认 `http://1
 - 工单详情 URL 为 `#/orders/{uuid}`，刷新后从数据库重新读取；Chat 与工单视图切换保留聊天内容、未发送输入及工单选择。
 - 事件、审计和原因使用文本插值/JSON 展示；Chat Markdown 经 DOMPurify 净化。根因置信度标注为事件来源报告，不作为控制面校验结论。
 - 页面明确标识演示工单、待接入的上下文采集和 Agent Session。PR3 不启动真实处理器、创建分析 Session、运行 LLM 或执行集群命令。
-- 无新增数据表或字段；数据库仍使用 `20261020_0002`，无需新增迁移。
+- 无新增数据表或字段；数据库仍使用 `20261020_0002`，无需新增迁移（这是 PR3 交付时的状态）。
 
 ![桌面工单与审计](images/pr3-workbench.png)
 
 窄屏布局见 [移动端截图](images/pr3-workbench-mobile.png)。截图为独立测试 schema 中的合成事件，未包含现有业务工单。
+
+## PR4 增量（2026-10-21）
+
+PR4 在详情响应中追加两个可选字段，原有字段与路径不变：
+
+- `context`：最新 `FaultContext` 版本，含 `version`、`completeness`（`complete` / `partial`）、`collected_at`、`context_hash`、`workload`、`payload`、`evidence`（每项含 `source`、`operation`、`status`、`duration_ms`、`bytes`、`error_code`）与 `errors`。
+- `analysis_request`：最新 Outbox 行，含 `run_id`、`status`（当前只会是 `PENDING` 或 `CANCELED`/`FAILED`）、`context_version`、`context_hash`、`input_hash`、`dispatch_attempts` 与 `agent_session_id`（PR5 前为 `null`）。
+
+工单列表与详情响应同时新增 `analysis_generation`，人工重试后递增。工作台新增“故障上下文”页签，展示证据表、目标快照、事件、日志、指标与原始 JSON；未采集时显示空状态，不伪造证据。数据库 head 变为 `20261021_0003`（`fault_contexts`、`agent_analysis_requests` 与 `work_orders.analysis_generation`）。PR4 不创建 Agent Session，也不调用诊断服务。

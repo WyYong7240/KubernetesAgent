@@ -1,10 +1,12 @@
 # Kubernetes 自检自愈 Agent：PR 实现计划
 
-> 更新日期：2026-10-20
+> 更新日期：2026-10-21
 >
 > 设计基线：[self-healing-agent-design.md](self-healing-agent-design.md)
 >
-> 状态：PR1–PR3 已完成并验证；PR4–PR12 为待实施计划。PR 编号是项目交付序号，不是 GitHub Pull Request 编号。
+> 状态：PR1–PR4 已完成并验证；PR5–PR12 为待实施计划。PR 编号是项目交付序号，不是 GitHub Pull Request 编号。
+
+交接入口：[Agent 交接说明](agent-handoff.md)。当前代码基线为本地 `dev` 的 `0266fce`（含 PR3 后的 Chat 页面优化），其上是 PR4 的待提交改动；验证记录见第 5.1 节。
 
 2026-10-20 架构修订：上下文 Worker 只做故障上下文预填充与持久交接；诊断、规划与 Chat 由独立部署的 KubernetesAgent 服务提供，每张工单关联独立 Session。PR2 实现与验证记录见第 3.1 节；真实上下文预填充、Outbox 和独立 Agent Session/服务仍按 PR4/PR5 交付，不能将 PR1/PR2 验证视为已完成这些能力。
 
@@ -35,7 +37,7 @@ Phase 是设计中的能力阶段，一个 Phase 可以拆成多个 PR。以下�
 | PR1 | 工单基础与事件接收，已完成 | Phase 0 / 1 | 无 | 事件持久化、幂等、工单人工操作 |
 | PR2 | 上下文 Worker、租约与交接契约，已完成 | Phase 1 | PR1 | 两个 Worker 安全竞争，只读任务可恢复，固化独立 Agent 服务接口 |
 | PR3 | Chat UI 内的工单工作台，已完成 | Phase 1 | PR1；进度联调依赖 PR2 | 保留聊天，浏览工单、审计、触发、取消、重试，预留 Session 关联 |
-| PR4 | 只读上下文预填充与持久交接意图 | Phase 2 | PR2 | 真实 FaultContext 落库后释放租约，待分析请求可持久等待 |
+| PR4 | 只读上下文预填充与持久交接意图，已完成 | Phase 2 | PR2 | 真实 FaultContext 落库后释放租约，待分析请求可持久等待 |
 | PR5 | 独立 Agent 服务、工单 Session 与诊断草案 | Phase 2 / 3 | PR2 契约、PR3、PR4 | Chat/工单双入口，Session 异步诊断与命令草案，跨服务结果恢复 |
 | PR6 | 结构化计划与命令策略 | Phase 3 | PR5 | 候选动作转为可审查的 CommandSpec，危险计划被拒绝 |
 | PR7 | 身份认证、权限与审计约束 | 跨阶段部署门槛 | PR3；与 PR4–PR6 可分别开发 | 人工操作绑定可信用户与权限 |
@@ -156,6 +158,14 @@ PostgreSQL Worker 测试在随机 `pr2_test_*` schema 内运行并清理，PR1 �
 
 PR3 不实现真实上下文采集、Outbox、独立 Agent 分析、Session 持久化、审批或集群执行。下一步 PR4/PR5 按原边界推进，需用户另行确认。
 
+### 4.2 Chat 页面优化与本地提交（2026-10-21）
+
+PR3 已于本地 `dev` 提交为 `f5b1328`（`feat: add PR3 work-order console to Chat UI`）；随后按用户要求统一 Chat 与工单工作台视觉，提交为 `0266fce`（`feat: refresh Chat UI to match operations console`）。截至本次同步，这两个提交及 PR2 的 `0ce124e` 均尚未推送；远端关系以后续实际 Git 状态为准。
+
+Chat 改版交付会话列表、新对话提问卡片、设置面板、正文复制、代码高亮、手机入口、Enter/Shift+Enter 与中文 IME 处理；兼容原 `/api/chat` 契约及本地历史/预设/操作人存储键。它仍连接旧 Chat 服务，不提供工单关联 Session。细节、截图和验证记录见 [Chat 页面设计](chat-ui.md)。
+
+2026-10-21 的前端生产构建通过（JS 约 334 kB）；桌面、手机和应用内窗口验证通过，独立本地 HTTP 测试替身覆盖发送、503 提示、消息格式、草稿保留、配置恢复、复制和 Markdown 下载，未调用真实模型/MCP。后端全量 `57 passed` 是第 4.1 节 2026-10-20 的验收记录，Chat 改版未重新运行后端全量测试，不能将其日期混为本次结果。
+
 ## 5. PR4：只读上下文预填充、FaultContext 与持久交接意图
 
 **目标**：上下文 Worker 为工单预填充真实、可持久化、有证据引用的上下文，完成后释放租约并留下可恢复的 Agent 分析交接意图。
@@ -180,6 +190,28 @@ PR3 不实现真实上下文采集、Outbox、独立 Agent 分析、Session 持�
 - 采集成功后无活跃上下文租约，待交接意图可跨重启保留；尚无 Agent 服务时工单明确显示待交接，不伪造诊断完成。
 
 外部准备：只读 MCP 地址与认证材料、测试命名空间、Prometheus 地址；可先用记录样本测试，但只有真实联调通过才算该 PR 验收完成。
+
+### 5.1 PR4 实施与验证记录（2026-10-21）
+
+已交付 `app/context/`（配置、范围准入、MCP 客户端、Prometheus 客户端、采集器、单事务 Outbox 处理器）、迁移 `20261021_0003`、Worker 真实模式、详情 API 与工作台“故障上下文”页签。用户提供并验证了开发接入：MCP `http://192.168.3.221:32337/mcp`（Streamable HTTP，13 个只读工具）、Prometheus `http://192.168.3.221:30090`（2.54.1）；PR4 只做只读采集，不调用 Agent 服务。
+
+| 检查 | 结果 | 范围 |
+| --- | --- | --- |
+| 迁移与 ORM 一致性 | `20261021_0003 (head)`，空库/PR2 升级、重复升级、`alembic check` 无差异 | `fault_contexts`、`agent_analysis_requests`、`analysis_generation`、`context.collected` |
+| 真实只读 MCP | 21 个 namespace 可读；`social-network` 87 Pod；`resources_get`/`pods_log`/`events_list` 实调通过；Secret 被 RBAC 拒绝 | 集群级只读身份，控制面强制 namespace 与工具白名单 |
+| 真实 Prometheus | `/-/healthy`、instant、query_range 均可用；30s 采集、1 天保留；6 组指标查询 + 1 小时窗口 | KSM 与 cAdvisor 指标覆盖 social-network |
+| 真实端到端 | 事件 → `QUEUED` → Worker → `CONTEXT_READY`；context v1 `complete`，41 Pod、0 事件（`empty`）、2 份日志、6 组指标、121 个窗口点；Outbox `PENDING`、租约已释放 | 与 `python -m app.context.smoke` 同一条采集路径 |
+| 真实 PostgreSQL 测试 | 9 项通过：原子提交、重复完成、崩溃回滚、取消失效、人工重试 generation、部分证据、目标缺失、Outbox 唯一性、降级拒绝 | 随机 `pr4_test_*` schema |
+| 全量回归 | 89 passed（含真实 PostgreSQL）；3 个配置测试因当前沙箱拒绝 pytest tmp 工厂写盘而 error，非代码失败 | PR1–PR3 回归通过 |
+| 前端构建 | 通过，JS 340.61 kB / CSS 49.42 kB | 新增“故障上下文”页签，未做浏览器实机验收 |
+
+边界与限制：
+
+- Outbox 仅落 `PENDING`，没有 Dispatcher/Reconciler、没有 Agent Session 或 `DIAGNOSING`；这些仍属 PR5，UI 明确显示“待 PR5 交接”。
+- 集群当前没有可读事件，采集器把“无事件”记为 `empty` 证据，不视为健康信号。
+- Prometheus 仅保留 1 天，指标窗口默认 1 小时；更长的验证窗口留给 PR11。
+- MCP 为明文 HTTP 且无认证，仅可用于开发环境；生产要求 HTTPS + 认证，代码层白名单不因 MCP 权限更大而放宽。
+- `trace` 与集中日志未接入，上下文以 `missing` 显式标注，不伪造来源。
 
 ## 6. PR5：独立 KubernetesAgent 服务、工单 Session 与诊断草案
 

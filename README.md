@@ -2,6 +2,15 @@
 
 这是一个基于 **LangGraph** 和 **MCP (Model Context Protocol)** 构建的高级 Kubernetes 运维智能体。它能够通过自然语言与用户交互，自动执行集群诊断、日志查询、资源管理等任务，并结合 RAG 知识库提供专业的排错建议。
 
+## 项目状态与交接入口
+
+截至 2026-10-21，工单系统已完成 PR1–PR4：事件接收、状态机、Worker 租约、工单工作台，以及真实只读上下文采集（MCP + Prometheus）与交接 Outbox；PR5–PR12 尚待实施。下文原 Agent 功能介绍描述旧 Chat Demo，不代表工单自愈闭环已完成。
+
+- 接手开发先读：[Agent 交接说明](docs/agent-handoff.md)，包含架构边界、代码入口、提交基线、验证记录和 PR5 前置条件。
+- 总体设计：[自愈 Agent 设计](docs/self-healing-agent-design.md)。
+- 逐 PR 范围与验收：[实现计划](docs/self-healing-agent-implementation-plan.md)。
+- 已交付页面与接口：[工单工作台 API](docs/work-order-api.md)、[Chat 页面设计](docs/chat-ui.md)。
+
 ## 🚀 核心功能
 
 - **多智能体协作 (Multi-Agent)**：采用“主管 (Supervisor) + 专家 (Experts)”架构。
@@ -11,8 +20,8 @@
     - **CHAT (接待员)**：负责日常问候与通用问答。
 - **MCP 协议集成**：通过 MCP 协议连接多个工具服务器，实现大脑（LLM）与手脚（Tools）的解耦。
     - 支持本地 stdio 模式 (`local_mcp_server.py`)。
-    - 支持外部网络 SSE 模式 (`kubernetes-mcp-server`)。
-- **持久化记忆**：使用 `MemorySaver` 实现基于 `thread_id` 的多轮对话记忆，能够联系上下文进行推理。
+    - 当前旧 Demo 通过 stdio 启动 `kubernetes-mcp-server`；带权限范围的远程只读 MCP 接入在 PR4 实现。
+- **多轮会话记忆**：旧 Demo 使用 `MemorySaver` 按 `thread_id` 保存进程内上下文，重启后不保留；数据库持久化 Session/Checkpoint 在 PR5 实现。
 - **数据清洗与兼容**：针对 DeepSeek 等模型进行了 ToolMessage 的数据清洗，确保复杂工具输出的兼容性。
 - **REST API 服务**：基于 FastAPI 构建，方便前端（如 Vue）集成。
 
@@ -76,7 +85,7 @@ python k8sAgent.py
 
 ## 工单控制面（进行中）
 
-首个控制面切片已经提供了持久化事件接收和工单状态机；它没有 Kubernetes 写能力，也不会执行任何命令。旧聊天 Demo 仍以 `python k8sAgent.py` 启动，新控制面以独立 ASGI 入口运行：
+当前控制面已完成 PR1–PR4：持久化事件接收、工单状态机、Worker 租约、工单工作台，以及真实只读上下文采集与交接 Outbox；Agent 工单分析与诊断草案尚待 PR5。控制面没有 Kubernetes 写能力，也不会执行任何命令。旧聊天 Demo 仍以 `python k8sAgent.py` 启动，新控制面以独立 ASGI 入口运行：
 
 ```bash
 # 1. 安装控制面依赖（首次）
@@ -112,9 +121,9 @@ Invoke-RestMethod -Method Post -Uri "$baseUrl/api/v1/root-cause-events" `
 Invoke-RestMethod -Uri "$baseUrl/api/v1/work-orders/$($receipt.work_order_id)"
 ```
 
-`/healthz` 仅检查 API 进程，真实数据库连通性应通过工单查询或事件写入验证。PR2 已提供独立上下文 Worker 框架，但默认未配置真实业务处理器，因此人工触发的真实工单仍保留在 `QUEUED`。PR4 接真实只读采集，PR5 通过 HTTP 交给独立 KubernetesAgent 服务的工单 Session 分析。为了重复测试新建路径，可以修改样例中的 `external_event_id`。
+`/healthz` 仅检查 API 进程，真实数据库连通性应通过工单查询或事件写入验证。配置 `CONTEXT_*` 后，`python -m app.worker` 会领取真实工单并执行只读采集，工单进入 `CONTEXT_READY` 并留下待 PR5 提交的 Outbox 记录；未配置时仍保留在 `QUEUED` 并报告未配置。PR5 通过 HTTP 把上下文交给独立 KubernetesAgent 服务的工单 Session 分析。为了重复测试新建路径，可以修改样例中的 `external_event_id`。
 
-运行默认测试使用 `python -m pytest -q`。真实 PostgreSQL 集成测试需要显式提供测试连接；每个测试会创建并清理独立的 `pr1_test_<随机ID>` schema，通过 Alembic 建表，不修改现有工单：
+运行默认测试使用 `python -m pytest -q`。真实 PostgreSQL 集成测试需要显式提供测试连接；测试会创建并清理独立的 `pr1_test_<随机ID>`、`pr2_test_<随机ID>` 或 `pr4_test_<随机ID>` schema，通过 Alembic 建表，不修改现有工单：
 
 ```powershell
 $env:TEST_DATABASE_URL = 'postgresql+asyncpg://ops_agent:ops_agent_dev@127.0.0.1:5432/kubernetes_agent'
@@ -122,6 +131,37 @@ python -m pytest -q
 ```
 
 集成测试覆盖迁移重复执行、ORM/迁移一致性、事件创建与并发幂等、脱敏、人工操作及新应用实例读取已有工单。
+
+### PR4：真实只读上下文采集
+
+`app/context/` 提供受控只读采集：按事件 `scope` 校验集群标识与 namespace 白名单，通过 MCP 采集目标对象、Pod 列表、事件、`pods_top` 与最多两个 Pod 的日志，通过 Prometheus 采集 Pod Ready、重启、内存、CPU 与 Deployment 副本，并记录 1 小时内存窗口。每个步骤都写入带状态（`ok / empty / error / skipped`）的证据项；缺失数据不会当作健康。
+
+采集完成后，`FaultContext` 版本、`CONTEXT_READY`、`context.collected` 审计和 `agent_analysis_requests`（Outbox）在同一事务提交，随后释放租约。Outbox 目前保持 `PENDING`，Dispatcher/Reconciler 与 `DIAGNOSING` 属 PR5；工单详情页新增“故障上下文”页签，展示证据表、目标快照、事件、日志、指标和原始 JSON。
+
+```powershell
+# 启动真实上下文 Worker；CONTEXT_* 未配置时会报告未配置并退出
+python -m app.worker
+
+# 处理完当前到期工单后退出，适合本地验收
+python -m app.worker --once
+
+# 只跑一次真实采集、不写数据库，用于检查 MCP/Prometheus 连通性
+python -m app.context.smoke --namespace social-network --kind Deployment --name compose-post-service
+```
+
+配置项（完整模板见 `.env.example`）：
+
+| 变量 | 作用 |
+| --- | --- |
+| `CONTEXT_MCP_URL` | 只读 Kubernetes MCP 地址（开发可用 http；生产要求 https） |
+| `CONTEXT_PROMETHEUS_URL` | Prometheus HTTP API 基础地址 |
+| `CONTEXT_CLUSTER_ID` | 事件 `scope.cluster` 必须匹配的集群标识 |
+| `CONTEXT_ALLOWED_NAMESPACES` | 逗号分隔的 namespace 白名单，代码强制校验 |
+| `CONTEXT_COLLECT_TIMEOUT_SECONDS` | 单次采集总超时，默认 25 秒 |
+| `CONTEXT_MAX_EVENTS` / `CONTEXT_MAX_LOG_LINES` / `CONTEXT_MAX_PODS` | 输出上限 |
+| `CONTEXT_METRIC_WINDOW_SECONDS` / `CONTEXT_METRIC_STEP_SECONDS` | 指标窗口与步长 |
+
+MCP 的只读工具白名单固定为 `resources_get`、`resources_list`、`pods_get`、`pods_list_in_namespace`、`pods_log`、`pods_top`、`events_list`；节点日志、项目列表与任何写工具在发出请求前即被拒绝。当前开发 MCP 为明文 HTTP 且无认证，只可用于开发环境；生产需要 HTTPS 与认证，且不能依赖 MCP 服务端权限来限制范围。
 
 ### PR3：Chat 与工单工作台
 
@@ -158,7 +198,7 @@ npm run dev
 
 ### PR2：上下文 Worker 与故障恢复
 
-Worker 是独立进程，不在 FastAPI 请求中启动，也不在进程内加载诊断/规划 Agent。PR2 默认入口明确报告未配置业务处理器并退出，不领取或回收真实业务工单：
+Worker 是独立进程，不在 FastAPI 请求中启动，也不在进程内加载诊断/规划 Agent。PR4 起，配置了 `CONTEXT_*` 时 `python -m app.worker` 使用真实只读处理器；未配置时报告未配置并退出，不领取或回收真实业务工单：
 
 ```powershell
 python -m app.worker
@@ -172,7 +212,7 @@ python -m app.worker --demo --demo-scenario transient --demo-count 2
 python -m app.worker --demo --demo-scenario permanent
 ```
 
-演示要求 `APP_ENV=development/dev/test`，使用 `.env` 的 `DATABASE_URL`，运行前需升级到 `20261020_0002`。演示只新增带 `worker-demo` 来源、独立队列名和“不是真实分析”说明的模拟工单，不修改既有工单；结果保留在数据库，可用已有详情接口查看审计。正常返回以 `ESCALATED` 和 `worker.demo_completed` 审计明确标注未做业务分析、需要人工处理；临时错误退避重试，永久错误进入 `FAILED`。不会创建虚假的 `FaultContext`，也不会将任务标为 `RESOLVED`。
+演示要求 `APP_ENV=development/dev/test`，使用 `.env` 的 `DATABASE_URL`，运行前需升级到 `20261021_0003`。演示只新增带 `worker-demo` 来源、独立队列名和“不是真实分析”说明的模拟工单，不修改既有工单；结果保留在数据库，可用已有详情接口查看审计。正常返回以 `ESCALATED` 和 `worker.demo_completed` 审计明确标注未做业务分析、需要人工处理；临时错误退避重试，永久错误进入 `FAILED`。不会创建虚假的 `FaultContext`，也不会将任务标为 `RESOLVED`。
 
 超时故障注入可在当前 PowerShell 会话临时缩短每次处理时长（完成后移除临时覆盖）：
 
@@ -186,9 +226,9 @@ Remove-Item Env:WORKER_MAX_AUTO_RETRIES
 
 `WORKER_*` 配置见 `.env.example`；进程环境变量优先。每次领取使用数据库时间写入租约与不可延长的处理截止时间，心跳不能突破该截止时间。优先级数值较小的工单先领取，再按到期时间、创建时间和 ID 稳定排序。暂时错误、租约到期和优雅退出超时均消耗有限的自动重试预算；`Ctrl+C` 停止领取并等待 `WORKER_SHUTDOWN_SECONDS`，超时后取消可协作的异步处理器，若租约仍有效则按预算重新排队，已过期则由回收任务处理；进程被强制杀掉由兼容处理器在租约到期后回收。
 
-`attempt_count` 继续仅表示人工重试次数；`auto_retry_count` 表示本轮已安排的自动重试，人工重试归零；`lease_generation` 每次领取递增且永不因重试归零。查询响应新增上述自动计数、租约代次、`processing_deadline_at` 和 `last_error_code`，已有路径、请求和核心字段保留。续租/结果必须匹配代次、状态和有效租约，取消后旧处理器不能提交。Worker 仅接收只读、可重入处理器；处理器必须使用可取消的异步调用，结果持久化钩子只执行短数据库操作，PR4 在该钩子内原子写入真实上下文与 Outbox。
+`attempt_count` 继续仅表示人工重试次数；`auto_retry_count` 表示本轮已安排的自动重试，人工重试归零；`lease_generation` 每次领取递增且永不因重试归零。查询响应新增上述自动计数、租约代次、`processing_deadline_at` 和 `last_error_code`，已有路径、请求和核心字段保留。续租/结果必须匹配代次、状态和有效租约，取消后旧处理器不能提交。Worker 仅接收只读、可重入处理器；处理器必须使用可取消的异步调用，结果持久化钩子只执行短数据库操作，PR4 已在该钩子内原子写入真实上下文与 Outbox。
 
-PR2 的 `app/agent_gateway/contracts.py` 仅定义独立 Agent 服务的提交/查询/取消与输入绑定契约，测试替身不代表真实服务。Outbox 在 PR4 实现，独立 Session、HTTP 调用及结果导入在 PR5 实现。分析期间不持有采集租约。
+PR2 的 `app/agent_gateway/contracts.py` 仅定义独立 Agent 服务的提交/查询/取消与输入绑定契约，测试替身不代表真实服务。Outbox 在 PR4 已实现并保持 `PENDING`，Dispatcher/Reconciler、独立 Session、HTTP 调用及结果导入在 PR5 实现。分析期间不持有采集租约。
 
 真实 PostgreSQL 测试在独立 `pr2_test_<随机ID>` schema 中覆盖行锁竞争、续租、超时、取消竞争、迟到结果、真实子进程强杀接管、空库与 PR1 数据升级，并回归原 PR1 API；不使用 SQLite 验证这些属性。测试结束清理独立 schema，不修改现有工单。迁移降级会丢失新增调度字段；存在 Worker 审计时主动拒绝降级，禁止为兼容旧枚举删除或重写审计。
 

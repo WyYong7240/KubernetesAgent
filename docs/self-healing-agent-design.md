@@ -1,12 +1,14 @@
 # Kubernetes 自检自愈运维助手：详细设计与实施计划
 
-> 状态：已确认的设计基线；2026-10-20 修订为独立 Agent 服务与工单 Session 架构。PR1–PR3 已实现，真实采集和独立 Agent 服务在 PR4/PR5 实现
+> 状态：已确认的设计基线；2026-10-20 修订为独立 Agent 服务与工单 Session 架构。2026-10-21 同步：PR1–PR4 与 Chat 页面优化已交付，只读上下文采集已真实联调；独立 Agent 服务与工单 Session 在 PR5 实现
 >
 > 范围：在当前 KubernetesAgent 项目中迭代实现；不包含 DSH 插件
 >
 > 核心原则：LLM 可以诊断和提出命令计划，但不能绕过策略、审批、权限与审计直接修改集群。
 
 逐 PR 的工作范围、依赖与验收结果见 [PR 实现计划](self-healing-agent-implementation-plan.md)。本文保留架构与能力阶段定义，实现计划记录实际交付拆分和验证状态。
+
+接手项目先读 [Agent 交接说明](agent-handoff.md)。本文架构图与后续阶段描述是目标设计，并非所有模块已实现：PR4 已实现只读采集、FaultContext 与 Outbox，但 Outbox 尚未由 Dispatcher 发送，Agent 网关仅有协议模型和测试替身，`DIAGNOSING` 仍是 PR5 待新增状态；旧 Chat 的 `MemorySaver` 与浏览器历史不等同于工单 Session 持久化。最新 Chat 改版见 [页面设计与验证](chat-ui.md)。
 
 ## 1. 目标与边界
 
@@ -634,3 +636,11 @@ PR2 已提供独立 Worker 生命周期、PostgreSQL 短事务领取、续租、
 页面明确显示未创建的工单分析 Session、未接入的真实上下文采集和独立诊断能力；PR2 演示结果有独立标识，不表示真实业务成功。没有新增数据库字段或迁移，没有扩展 Worker 或 Agent 服务职责。
 
 全量 PostgreSQL 测试 57 passed，前端构建、核心操作和窄屏浏览器验收通过；Chat 只验证 HTTP 测试替身及展示兼容，未运行真实 LLM/MCP。详细证据见实现计划第 4.1 节和 [工作台 API 与截图](work-order-api.md)。
+
+## 15. PR4：只读上下文预填充（2026-10-21）
+
+上下文 Worker 现在具备真实只读处理器：按事件 `scope` 校验集群标识与 namespace 白名单，通过 MCP `resources_get`、`pods_list_in_namespace`、`events_list`、`pods_top`、`pods_log` 采集目标对象、Pod、事件与日志，通过 Prometheus 采集 Pod Ready、重启次数、内存、CPU、Deployment 副本与可用副本，并保存 1 小时内存窗口。每个采集步骤写入带 `ok / empty / error / skipped` 状态的证据项，缺失来源显式记录，不把“无数据”当作健康。
+
+采集完成后，Worker 在同一个短事务中写入不可变 `fault_contexts` 版本、`CONTEXT_READY`、`context.collected` 审计和 `agent_analysis_requests`（Outbox，`PENDING`），随后释放上下文租约。重复完成、崩溃回滚、取消和人工重试都不会产生重复或过期的有效交接：取消把待投递行置为 `CANCELED`，人工重试递增 `analysis_generation` 并把旧行置为 `FAILED / superseded_by_retry`。Outbox 的 `run_id` 稳定且唯一，Dispatcher/Reconciler 与 `DIAGNOSING` 属 PR5。
+
+限定：MCP 为明文 HTTP 且无认证，只用于开发；生产要求 HTTPS 与认证，namespace/工具白名单始终由控制面强制。Prometheus 保留期 1 天，指标窗口默认 1 小时；集中日志与 Trace 未接入，上下文以 `missing` 标注。真实联调证据见实现计划第 5.1 节。
