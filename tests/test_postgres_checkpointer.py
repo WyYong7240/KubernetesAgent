@@ -14,7 +14,7 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.agent_service.config import AgentServiceSettings
 from app.agent_service.engine import DiagnosisEngine
-from app.agent_service.graph import LangGraphDiagnosisEngine, postgres_checkpointer
+from app.agent_service.graph import LangGraphDiagnosisEngine, build_graph, postgres_checkpointer
 from app.agent_service.model import RecordedDiagnosisModel
 from app.agent_service.runner import AnalysisRunner
 from app.agent_service.service import submit_run
@@ -137,3 +137,34 @@ async def test_graph_failure_marks_run_failed(database):
         stored = await session.scalar(select(AnalysisRun).where(AnalysisRun.id == request.run_id))
     assert stored.status is AnalysisRunStatus.FAILED
     assert stored.error_code == "engine_failed"
+
+
+async def test_new_runner_resumes_persisted_graph_and_reuses_finished_result(database):
+    sessions, _, schema, url = database
+
+    class CountingModel(RecordedDiagnosisModel):
+        calls = 0
+
+        async def diagnose(self, snapshot):
+            self.calls += 1
+            return await super().diagnose(snapshot)
+
+    model, request = CountingModel(), make_request()
+    async with sessions.begin() as session:
+        run, agent_session = await submit_run(session, request)
+    factory = postgres_checkpointer(checkpoint_dsn(url, schema))
+    config = {"configurable": {"thread_id": f"{agent_session.id}:{run.id}"}}
+    async with factory() as saver:
+        await build_graph(model, saver, interrupt_before=["plan"]).ainvoke(
+            {"request": request.model_dump(mode="json"), "snapshot": request.context_snapshot}, config=config)
+    settings = AgentServiceSettings(database_url=url, lease_seconds=5, max_run_seconds=30)
+    graph_engine = LangGraphDiagnosisEngine(model, checkpointer_factory=factory)
+    runner = AnalysisRunner(sessions, owner="replacement-runner", settings=settings, engine=graph_engine)
+    assert await runner.run_once() is True
+    async with sessions() as session:
+        stored = await session.get(AnalysisRun, run.id)
+        assert stored.status is AnalysisRunStatus.SUCCEEDED
+        original = stored.result
+    replay = await LangGraphDiagnosisEngine(model, checkpointer_factory=factory).run(request, session_id=agent_session.id)
+    assert model.calls == 1
+    assert replay.model_dump(mode="json") == original

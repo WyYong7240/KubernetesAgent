@@ -228,7 +228,11 @@ class ContextCollector:
         payload, truncated = self._fit_payload(payload)
         if truncated:
             payload["missing"].append("payload_truncated")
-        completeness = ContextCompleteness.PARTIAL if errors or truncated else ContextCompleteness.COMPLETE
+        completeness = (
+            ContextCompleteness.PARTIAL
+            if errors or truncated or "pod_membership_unverified" in payload["missing"]
+            else ContextCompleteness.COMPLETE
+        )
         collected_at = self._now()
         # The Agent-service contract binds analyses to a canonical hash of the exact
         # evidence snapshot it receives, so hash the redacted snapshot (payload + evidence).
@@ -336,6 +340,13 @@ class ContextCollector:
             return
         text = attempt.value.text
         items = self._parse_pods(text)
+        selector = ((payload["target"].get("spec") or {}).get("selector") or {})
+        if scope.kind != "Pod" and (not selector or any(item.get("labels") is None for item in items)):
+            payload["missing"].append("pod_membership_unverified")
+        for item in items:
+            item["target_match"] = self._pod_matches(scope, payload, item)
+        # Preserve the target's pods before applying namespace-wide output caps.
+        items.sort(key=lambda item: not item["target_match"])
         payload["pods"] = {
             "count": len(items),
             "items": items[: self.settings.max_pods],
@@ -448,13 +459,43 @@ class ContextCollector:
     def _matching_pod_names(self, scope: TargetScope, payload: dict[str, Any]) -> list[str]:
         if scope.kind == "Pod":
             return [scope.name]
-        prefix = scope.name + "-"
         names = [
             item["name"]
             for item in payload["pods"].get("items", [])
-            if isinstance(item, dict) and str(item.get("name", "")).startswith(prefix)
+            if isinstance(item, dict) and self._pod_matches(scope, payload, item)
         ]
         return names
+
+    @staticmethod
+    def _pod_matches(scope: TargetScope, payload: dict[str, Any], pod: dict[str, Any]) -> bool:
+        if scope.kind == "Pod":
+            return pod.get("name") == scope.name
+        selector = ((payload.get("target") or {}).get("spec") or {}).get("selector") or {}
+        labels = pod.get("labels")
+        if not selector or not isinstance(labels, dict):
+            return False
+        match_labels = selector.get("matchLabels") or {}
+        expressions = selector.get("matchExpressions") or []
+        if not match_labels and not expressions:
+            return False
+        if any(labels.get(key) != value for key, value in match_labels.items()):
+            return False
+        for expression in expressions:
+            key, operator = expression.get("key"), expression.get("operator")
+            values = expression.get("values") or []
+            if operator == "In":
+                matches = key in labels and labels[key] in values
+            elif operator == "NotIn":
+                matches = key not in labels or labels[key] not in values
+            elif operator == "Exists":
+                matches = key in labels
+            elif operator == "DoesNotExist":
+                matches = key not in labels
+            else:
+                return False
+            if not matches:
+                return False
+        return True
 
     async def _collect_metrics(
         self,
@@ -663,6 +704,7 @@ class ContextCollector:
     @staticmethod
     def _parse_pods(text: str) -> list[dict[str, Any]]:
         items = []
+        has_labels = bool(text.splitlines()) and text.splitlines()[0].rstrip().endswith("LABELS")
         for line in text.splitlines():
             match = POD_ROW.match(line)
             if not match:
@@ -676,6 +718,10 @@ class ContextCollector:
                     "age": match.group(5),
                     "ip": match.group(6),
                     "node": match.group(7),
+                    "labels": (
+                        dict(part.split("=", 1) for part in line.split()[-1].split(",") if "=" in part)
+                        if has_labels else None
+                    ),
                 }
             )
         return items

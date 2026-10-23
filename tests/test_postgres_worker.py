@@ -430,9 +430,11 @@ async def test_real_worker_process_killed_then_another_worker_recovers(database)
         )
         process.kill()
         await asyncio.to_thread(process.communicate, timeout=5)
-        await asyncio.sleep(0.45)
         replacement = queue(database, pool, "replacement")
-        assert await replacement.recover_expired() == 1
+        # Wait for actual DB lease expiry, not a fixed workstation-clock delay.
+        async with asyncio.timeout(5):
+            while not await replacement.recover_expired():
+                await asyncio.sleep(0.05)
         await make_due(database, order_id)
         current = await replacement.claim()
         assert current.generation == stale.generation + 1

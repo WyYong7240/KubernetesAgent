@@ -1,10 +1,10 @@
 # Kubernetes 自检自愈 Agent：PR 实现计划
 
-> 更新日期：2026-10-21
+> 更新日期：2026-10-23
 >
 > 设计基线：[self-healing-agent-design.md](self-healing-agent-design.md)
 >
-> 状态：PR1–PR4 已完成并验证；PR5 进行中（服务、协议、运行租约、Dispatcher/Reconciler、UI、LangGraph 图与 Checkpointer 已交付，真实模型待配置 key）；PR6–PR12 为待实施计划。PR 编号是项目交付序号，不是 GitHub Pull Request 编号。
+> 状态：PR1–PR4 已完成并验证；PR5 核心链路与本轮可靠性修复已通过回归及真实模型 HTTP 闭环验收，RAG 迁移按用户要求延期、不属于本轮范围，详见第 6.2 节。PR6–PR12 仍按后续计划推进。PR 编号是项目交付序号，不是 GitHub Pull Request 编号。
 
 交接入口：[Agent 交接说明](agent-handoff.md)。当前本地 `dev` 已包含 PR5 的部分提交；PR4 验证记录见第 5.1 节，PR5 增量记录见第 6.1 节。
 
@@ -38,7 +38,7 @@ Phase 是设计中的能力阶段，一个 Phase 可以拆成多个 PR。以下�
 | PR2 | 上下文 Worker、租约与交接契约，已完成 | Phase 1 | PR1 | 两个 Worker 安全竞争，只读任务可恢复，固化独立 Agent 服务接口 |
 | PR3 | Chat UI 内的工单工作台，已完成 | Phase 1 | PR1；进度联调依赖 PR2 | 保留聊天，浏览工单、审计、触发、取消、重试，预留 Session 关联 |
 | PR4 | 只读上下文预填充与持久交接意图，已完成 | Phase 2 | PR2 | 真实 FaultContext 落库后释放租约，待分析请求可持久等待 |
-| PR5 | 独立 Agent 服务、工单 Session 与诊断草案，进行中 | Phase 2 / 3 | PR2 契约、PR3、PR4 | Chat/工单双入口，Session 异步诊断与命令草案，跨服务结果恢复 |
+| PR5 | 独立 Agent 服务、工单 Session 与诊断草案，核心闭环已验收（RAG 延期） | Phase 2 / 3 | PR2 契约、PR3、PR4 | Chat/工单双入口，Session 异步诊断与命令草案，跨服务结果恢复 |
 | PR6 | 结构化计划与命令策略 | Phase 3 | PR5 | 候选动作转为可审查的 CommandSpec，危险计划被拒绝 |
 | PR7 | 身份认证、权限与审计约束 | 跨阶段部署门槛 | PR3；与 PR4–PR6 可分别开发 | 人工操作绑定可信用户与权限 |
 | PR8 | 沙箱与真实集群 dry-run | Phase 4 | PR6、PR7 | 计划通过静态、沙箱和目标 API 校验 |
@@ -293,6 +293,17 @@ python -m app.agent_gateway.dispatch # Outbox Dispatcher + Reconciler
 
 - 旧 Chat 的 RAG/知识库能力接入新 Chat（远程 MCP 已对齐；旧 `k8sAgent.py` 仅保留参考）。
 - 更多并发组合（取消与导入同时发生）与真实模型输出的持续质量观察。
+
+### 6.2 PR5 验收缺陷修复（2026-10-23）
+
+按本轮用户要求，修复范围到 PR5 为止，**不迁移 RAG，不修改已有的 PR6 策略工作**。第 6.1 节保留为历史记录；本轮状态与验证以 [PR5 修复及验收记录](pr5-fixes-acceptance.md) 为准。
+
+- Runner 增加租约续期、租约失效时取消本地模型任务，以及 owner/attempts/有效期三重提交校验；截止时间与回收统一使用数据库时钟。
+- LangGraph 引擎实际入口区分首次运行、断点恢复和 END 后结果重放，检查 checkpoint 的输入绑定；已完成 checkpoint 也重新通过当前草案校验。
+- Prompt `pr5-2` 保留根因事件、脱敏限长日志、采样趋势与补充输入，并优先保留目标 Pod/指标；模型输入具有共享文本预算。
+- PR5 展示草案采用有限只读语法，rollout 仅允许 status/history，核对 namespace、资源和选项的一致性；不引入 PR6 执行策略或执行入口。
+- Pod 归属按 selector/labels 判断，不按名称前缀推断；缺少归属信息时明确降级并跳过非 Pod 目标的日志猜测。
+- 全量 PR1–PR5 回归连续两次 **212 passed**（含真实 PostgreSQL）；新增真实五进程 HTTP smoke 通过，工单到达 DIAGNOSED，同 Run 只领取一次、Session 可经控制面 HTTP 读取。隔离测试 schema 已清理。
 
 ## 7. PR6：结构化 CommandPlan 与本地策略控制
 

@@ -228,7 +228,7 @@ async def test_retryable_dispatch_failure_backs_off_then_succeeds(database):
 
     async with database[0].begin() as session:
         await session.execute(
-            update(AgentAnalysisRequest).values(next_attempt_at=datetime.now(UTC) - timedelta(seconds=1))
+            update(AgentAnalysisRequest).values(next_attempt_at=func.clock_timestamp() - timedelta(seconds=1))
         )
     gateway.submit_error = None
     assert await dispatcher.dispatch_once() is True

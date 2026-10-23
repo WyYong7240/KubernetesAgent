@@ -233,3 +233,39 @@ async def test_context_hash_is_stable_for_identical_evidence():
     second = await collector(FakeMcp(responses()), FakePrometheus()).collect(claim())
     assert first.context_hash == second.context_hash
     assert len(first.context_hash) == 64
+
+
+async def test_selector_prevents_prefix_collision_and_keeps_target_before_caps():
+    table = PODS_TABLE.replace(
+        "compose-post-service-84f6bf56b8-2vgrp", "compose-post-service-worker-aaa"
+    ).replace("service=compose-post-service", "service=compose-post-service-worker")
+    table += PODS_TABLE.splitlines()[1].replace("compose-post-service-84f6bf56b8-2vgrp", "unrelated-name-owned-by-target") + "\n"
+    mcp = FakeMcp(responses(pods_list_in_namespace=table))
+    outcome = await collector(mcp, FakePrometheus(), max_pods=1).collect(claim())
+    assert outcome.payload["pods"]["items"][0]["name"] == "unrelated-name-owned-by-target"
+    assert [log["pod"] for log in outcome.payload["logs"]] == ["unrelated-name-owned-by-target"]
+    assert all(args["name"] != "compose-post-service-worker-aaa" for tool, args in mcp.calls if tool == "pods_log")
+
+
+async def test_missing_pod_labels_degrades_without_guessing_log_ownership():
+    table = "\n".join(line.rsplit(None, 1)[0] for line in PODS_TABLE.splitlines())
+    mcp = FakeMcp(responses(pods_list_in_namespace=table))
+    outcome = await collector(mcp, FakePrometheus()).collect(claim())
+    assert outcome.completeness.value == "partial"
+    assert "pod_membership_unverified" in outcome.payload["missing"]
+    assert outcome.payload["logs"] == []
+    assert not any(tool == "pods_log" for tool, _ in mcp.calls)
+
+
+@pytest.mark.parametrize("expression,expected", [
+    ({"key": "tier", "operator": "In", "values": ["api"]}, True),
+    ({"key": "tier", "operator": "NotIn", "values": ["api"]}, False),
+    ({"key": "tier", "operator": "Exists"}, True),
+    ({"key": "other", "operator": "DoesNotExist"}, True),
+    ({"key": "tier", "operator": "Unknown"}, False),
+])
+def test_label_selector_expressions(expression, expected):
+    from app.context.admission import TargetScope
+    payload = {"target": {"spec": {"selector": {"matchExpressions": [expression]}}}}
+    assert ContextCollector._pod_matches(TargetScope("test", "social-network", "Deployment", "api"), payload,
+                                         {"name": "pod", "labels": {"tier": "api"}}) is expected

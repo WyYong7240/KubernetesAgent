@@ -7,9 +7,10 @@ from app.agent_service.config import AgentServiceSettings
 from app.agent_service.llm_http import build_http_clients
 from app.agent_service.errors import DiagnosisModelError
 from app.agent_service.schemas import DiagnosisOutput, PlanOutput
+from app.context.redaction import redact_context_value, redact_text
 
 
-PROMPT_VERSION = "pr5-1"
+PROMPT_VERSION = "pr5-2"
 REPAIR_INSTRUCTION = "上一次输出不符合约定 schema，请严格按 schema 重新输出，不要新增字段或解释。"
 
 
@@ -48,19 +49,43 @@ class DiagnosisModel(Protocol):
 
 
 def compact_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
-    """Keep the prompt bounded: counts, target facts and evidence refs, not raw logs."""
+    """Preserve diagnostic evidence, with per-section caps and a shared text budget."""
     evidence = snapshot.get("evidence") or []
     refs = [
         {"id": item.get("id"), "source": item.get("source"), "operation": item.get("operation"), "status": item.get("status")}
         for item in evidence
         if isinstance(item, dict)
     ]
-    return {
+    pods = (snapshot.get("pods") or {}).get("items") or []
+    pods = sorted(pods, key=lambda item: not item.get("target_match", False))
+    target = snapshot.get("target") or {}
+    pod_names = {item.get("name") for item in pods if item.get("target_match")}
+
+    def series_priority(item):
+        labels = item.get("labels") or {}
+        return not (
+            labels.get("pod") in pod_names
+            or (labels.get("deployment") is not None and labels.get("deployment") == target.get("name"))
+        )
+
+    trend = dict((snapshot.get("metrics") or {}).get("range") or {})
+    points = trend.get("points") or []
+    if len(points) > 32:
+        trend["points"] = [points[round(index * (len(points) - 1) / 31)] for index in range(32)]
+
+    selected = {
+        "evidence": refs[:30],
         "scope": snapshot.get("scope"),
-        "target": snapshot.get("target"),
+        "source_event": snapshot.get("source_event"),
+        "supplementary_inputs": snapshot.get("supplementary_inputs") or [],
+        "target": {key: value for key, value in target.items() if key != "raw_text"},
+        "logs": [
+            {"pod": item.get("pod"), "text": redact_text(str(item.get("text") or "")[-4000:])}
+            for item in (snapshot.get("logs") or [])[:2]
+        ],
         "pods": {
             "count": (snapshot.get("pods") or {}).get("count"),
-            "items": ((snapshot.get("pods") or {}).get("items") or [])[:10],
+            "items": pods[:10],
         },
         "events": {
             "count": (snapshot.get("events") or {}).get("count"),
@@ -69,13 +94,42 @@ def compact_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
         "metrics": {
             "window": (snapshot.get("metrics") or {}).get("window"),
             "queries": [
-                {"name": query.get("name"), "status": query.get("status"), "series": (query.get("series") or [])[:5]}
-                for query in (snapshot.get("metrics") or {}).get("queries") or []
+                {"name": query.get("name"), "status": query.get("status"), "series": sorted(query.get("series") or [], key=series_priority)[:5]}
+                for query in ((snapshot.get("metrics") or {}).get("queries") or [])[:10]
             ],
+            "range": trend,
         },
         "missing": snapshot.get("missing") or [],
-        "evidence": refs[:30],
     }
+    budget = [28_000]
+
+    def bounded(value, depth=0):
+        if budget[0] <= 0 or depth > 7:
+            return "[truncated]"
+        if isinstance(value, dict):
+            result = {}
+            for key, item in list(value.items())[:40]:
+                if budget[0] <= 0:
+                    break
+                budget[0] -= len(str(key)) + 8
+                result[str(key)[:128]] = bounded(item, depth + 1)
+            return result
+        if isinstance(value, list):
+            result = []
+            for item in value[:40]:
+                if budget[0] <= 0:
+                    break
+                budget[0] -= 4
+                result.append(bounded(item, depth + 1))
+            return result
+        if isinstance(value, str):
+            value = redact_text(value, max_chars=max(0, min(4000, budget[0])))
+        budget[0] -= len(json.dumps(value, ensure_ascii=False))
+        return value
+
+    result = bounded(redact_context_value(selected))
+    result["prompt_truncated"] = budget[0] <= 0
+    return result
 
 
 class RecordedDiagnosisModel:
@@ -176,7 +230,14 @@ class OpenAIDiagnosisModel:
                 "role": "user",
                 "content": "已得诊断（JSON）：\n"
                 + diagnosis.model_dump_json()
-                + "\n请只给出只读 kubectl 草案（get/describe/logs/top/rollout），没有把握就返回空列表。只输出 JSON。",
+                + "\n请只给出只读 kubectl 草案（get/describe/logs/top，rollout 仅 status/history）。"
+                "每条 display_command 必须以 kubectl 子命令开头，并显式带 -n namespace；"
+                "resource_kind/resource_name/namespace 必须与 command_spec 一致。"
+                "arguments 仅包含实际显示的选项：output、selector、field_selector、container、tail、"
+                "previous、since、timestamps、limit_bytes、timeout、watch、revision、show_labels；"
+                "rollout 额外用 action 表示 status 或 history。不要在 arguments 重复资源与 namespace。"
+                "仅支持 Pod/Deployment/ReplicaSet/StatefulSet/DaemonSet/Job/CronJob/Service/Endpoints/Event，"
+                "不得查询 Secret、跨 namespace 或使用 shell 语法，没有把握就返回空列表。只输出 JSON。",
             }
         ]
         result = await invoke_with_repair(self._plan.ainvoke, messages)

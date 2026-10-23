@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import datetime
 import logging
 
-from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -17,12 +16,18 @@ from app.agent_service.service import (
     RunClaim,
     claim_next_run,
     complete_run,
+    database_now,
     recover_expired_runs,
+    renew_run,
     running_run_count,
 )
 
 
 logger = logging.getLogger(__name__)
+
+
+class RunLeaseLost(RuntimeError):
+    pass
 
 
 class AnalysisRunner:
@@ -50,9 +55,37 @@ class AnalysisRunner:
 
     @staticmethod
     async def _now(session: AsyncSession) -> datetime:
-        if session.get_bind().dialect.name == "postgresql":
-            return await session.scalar(select(func.clock_timestamp()))
-        return datetime.now(UTC)
+        return await database_now(session)
+
+    async def _heartbeat(self, claim: RunClaim) -> None:
+        try:
+            while True:
+                await asyncio.sleep(self.settings.lease_seconds / 3)
+                async with self.sessions.begin() as session:
+                    if not await renew_run(session, claim, owner=self.owner):
+                        raise RunLeaseLost()
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            # If renewal cannot be confirmed, stop using this lease. Recovery owns
+            # the next decision; a transient DB failure is not a model failure.
+            raise RunLeaseLost() from error
+
+    async def _execute(self, claim: RunClaim, request: AnalysisRequest):
+        execution = asyncio.create_task(asyncio.wait_for(
+            self.engine.run(request, session_id=claim.session_id),
+            timeout=self.settings.max_run_seconds,
+        ))
+        heartbeat = asyncio.create_task(self._heartbeat(claim))
+        try:
+            done, _ = await asyncio.wait({execution, heartbeat}, return_when=asyncio.FIRST_COMPLETED)
+            if heartbeat in done:
+                await heartbeat
+            return await execution
+        finally:
+            for task in (execution, heartbeat):
+                task.cancel()
+            await asyncio.gather(execution, heartbeat, return_exceptions=True)
 
     async def recover(self) -> int:
         async with self.sessions.begin() as session:
@@ -94,10 +127,10 @@ class AnalysisRunner:
             await self._complete(claim, result=None, error_code="invalid_input")
             return True
         try:
-            result = await asyncio.wait_for(
-                self.engine.run(request, session_id=claim.session_id),
-                timeout=self.settings.max_run_seconds,
-            )
+            result = await self._execute(claim, request)
+        except RunLeaseLost:
+            logger.info("Stopped engine after lease loss: run=%s", claim.run_id)
+            return True
         except TimeoutError:
             await self._complete(claim, result=None, error_code="run_timeout")
             return True
@@ -113,9 +146,6 @@ class AnalysisRunner:
         except Exception as error:  # noqa: BLE001 - never persist driver/model text
             logger.warning("Engine failed: run=%s type=%s", claim.run_id, type(error).__name__)
             await self._complete(claim, result=None, error_code="engine_failed")
-            return True
-        if datetime.now(UTC) > claim.deadline_at:
-            await self._complete(claim, result=None, error_code="run_timeout")
             return True
         await self._complete(claim, result=result)
         return True

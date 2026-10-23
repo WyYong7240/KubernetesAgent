@@ -9,7 +9,7 @@ from uuid import uuid4
 from alembic import command
 from alembic.config import Config
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
@@ -211,7 +211,7 @@ async def test_expired_lease_is_requeued_then_failed_when_attempts_exhausted(dat
         await session.execute(
             update(AnalysisRun)
             .where(AnalysisRun.id == run.id)
-            .values(lease_expires_at=datetime.now(UTC) - timedelta(seconds=1))
+            .values(lease_expires_at=func.clock_timestamp() - timedelta(seconds=1))
         )
     assert await runner.recover() == 1
     assert (await stored(database, run.id)).status is AnalysisRunStatus.FAILED
@@ -226,7 +226,7 @@ async def test_expired_lease_is_requeued_then_failed_when_attempts_exhausted(dat
         await session.execute(
             update(AnalysisRun)
             .where(AnalysisRun.id == second_run.id)
-            .values(lease_expires_at=datetime.now(UTC) - timedelta(seconds=1))
+            .values(lease_expires_at=func.clock_timestamp() - timedelta(seconds=1))
         )
     assert await runner2.recover() == 1
     recovered = await stored(database, second_run.id)
@@ -291,10 +291,11 @@ async def test_slow_engine_times_out_and_fails_the_run(database):
         name = "slow-test"
 
         async def run(self, request, *, session_id=None):
-            await asyncio.sleep(2)
+            await asyncio.sleep(5)
             raise AssertionError("unreachable")
 
-    bounded = settings(lease_seconds=0.1, max_run_seconds=0.3, max_attempts=1)
+    # Leave room for real PostgreSQL round trips while still timing out quickly.
+    bounded = settings(lease_seconds=0.6, max_run_seconds=1.2, max_attempts=1)
     runner = AnalysisRunner(database[0], owner="slow-runner", settings=bounded, engine=SlowEngine())
     assert await runner.run_once() is True
     stored_run = await stored(database, run.id)
@@ -348,3 +349,84 @@ async def test_invalid_draft_is_persisted_as_invalid_draft(database):
     stored_run = await stored(database, run.id)
     assert stored_run.status is AnalysisRunStatus.FAILED
     assert stored_run.error_code == "invalid_draft"
+
+
+async def test_running_model_is_renewed_and_cannot_be_reclaimed(database):
+    _, run, _ = await submit(database)
+    entered, release = asyncio.Event(), asyncio.Event()
+    from app.agent_service.engine import MockDiagnosisEngine
+
+    class SlowEngine(MockDiagnosisEngine):
+        async def run(self, request, **kwargs):
+            entered.set()
+            await release.wait()
+            return await super().run(request, **kwargs)
+
+    config = settings(lease_seconds=0.6, max_run_seconds=5)
+    runner = AnalysisRunner(database[0], owner="runner-a", settings=config, engine=SlowEngine())
+    competitor = AnalysisRunner(database[0], owner="runner-b", settings=config)
+    task = asyncio.create_task(runner.run_once())
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.sleep(1.5)  # More than two original leases.
+        assert await competitor.recover() == 0
+        assert await competitor.claim() is None
+        assert not task.done()
+    finally:
+        release.set()
+        await asyncio.wait_for(task, 3)
+    final = await stored(database, run.id)
+    assert final.status is AnalysisRunStatus.SUCCEEDED
+    assert final.attempts == 1
+
+
+async def test_expired_claim_and_same_owner_old_generation_cannot_commit(database):
+    _, run, _ = await submit(database)
+    runner = AnalysisRunner(database[0], owner="reused-owner", settings=settings())
+    old = await runner.claim()
+    from app.agent_service.engine import MockDiagnosisEngine
+    result = await MockDiagnosisEngine().run(AnalysisRequest.model_validate(old.input_request))
+    async with database[0].begin() as session:
+        await session.execute(update(AnalysisRun).where(AnalysisRun.id == run.id).values(
+            lease_expires_at=func.clock_timestamp() - timedelta(seconds=1)))
+    await runner._complete(old, result=result)
+    assert (await stored(database, run.id)).result is None
+    assert await runner.recover() == 1
+    current = await runner.claim()
+    assert current.attempts == old.attempts + 1
+    await runner._complete(old, result=result)
+    assert (await stored(database, run.id)).status is AnalysisRunStatus.RUNNING
+    assert (await stored(database, run.id)).result is None
+    await runner._complete(current, result=result)
+    assert (await stored(database, run.id)).status is AnalysisRunStatus.SUCCEEDED
+
+
+async def test_lease_loss_cancels_model_without_committing(database):
+    _, run, _ = await submit(database)
+    entered, canceled = asyncio.Event(), asyncio.Event()
+
+    class WaitingEngine:
+        name = "waiting"
+
+        async def run(self, request, **kwargs):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                canceled.set()
+
+    runner = AnalysisRunner(database[0], owner="runner-a", settings=settings(lease_seconds=.6, max_run_seconds=5), engine=WaitingEngine())
+    task = asyncio.create_task(runner.run_once())
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        async with database[0].begin() as session:
+            await session.execute(update(AnalysisRun).where(AnalysisRun.id == run.id).values(lease_owner="replacement"))
+        await asyncio.wait_for(task, 2)
+        assert canceled.is_set()
+        final = await stored(database, run.id)
+        assert final.lease_owner == "replacement"
+        assert final.result is None
+        assert final.status is AnalysisRunStatus.RUNNING
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

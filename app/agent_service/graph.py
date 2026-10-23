@@ -9,7 +9,7 @@ from langgraph.graph import END, START, StateGraph
 from app.agent_gateway.contracts import AnalysisRequest, AnalysisResult
 from app.agent_service.errors import EvidenceReferenceError
 from app.agent_service.model import DiagnosisModel
-from app.agent_service.schemas import DiagnosisOutput, validate_draft
+from app.agent_service.schemas import CommandDraft, DiagnosisOutput, validate_draft
 
 
 class GraphState(TypedDict, total=False):
@@ -40,7 +40,8 @@ def build_graph(
     async def plan_node(state: GraphState) -> dict[str, Any]:
         diagnosis = DiagnosisOutput.model_validate(state["diagnosis"])
         plan = await model.plan(state["snapshot"], diagnosis)
-        drafts = [validate_draft(draft).model_dump(mode="json") for draft in plan.drafts]
+        namespace = (state["request"].get("authorized_scope") or {}).get("namespace")
+        drafts = [validate_draft(draft, namespace=namespace).model_dump(mode="json") for draft in plan.drafts]
         allowed_ids = {
             item.get("id")
             for item in state["snapshot"].get("evidence") or []
@@ -83,6 +84,8 @@ class LangGraphDiagnosisEngine:
         self, request: AnalysisRequest, *, session_id: UUID | None = None
     ) -> AnalysisResult:
         snapshot: dict[str, Any] = dict(request.context_snapshot)
+        if request.supplementary_inputs:
+            snapshot["supplementary_inputs"] = request.supplementary_inputs
         state: GraphState = {
             "request": request.model_dump(mode="json"),
             "snapshot": snapshot,
@@ -93,11 +96,22 @@ class LangGraphDiagnosisEngine:
             final = await build_graph(self.model).ainvoke(state)
         else:
             async with self._checkpointer_factory() as saver:
-                final = await build_graph(self.model, saver).ainvoke(
-                    state, config={"configurable": {"thread_id": thread_id}}
-                )
+                graph = build_graph(self.model, saver)
+                config = {"configurable": {"thread_id": thread_id}}
+                checkpoint = await graph.aget_state(config)
+                if checkpoint.values:
+                    if checkpoint.values.get("request") != state["request"]:
+                        raise ValueError("Checkpoint input does not match this Run")
+                    if checkpoint.next:
+                        final = await graph.ainvoke(None, config=config)
+                    else:
+                        # A crash after END but before result commit must not call
+                        # the model again or create another logical analysis.
+                        final = checkpoint.values
+                else:
+                    final = await graph.ainvoke(state, config=config)
 
-        diagnosis = dict(final.get("diagnosis") or {})
+        diagnosis = DiagnosisOutput.model_validate(final.get("diagnosis")).model_dump(mode="json")
         diagnosis.update(
             {
                 "engine": self.name,
@@ -106,7 +120,12 @@ class LangGraphDiagnosisEngine:
                 "simulated": self.model.simulated,
             }
         )
-        drafts = list(final.get("drafts") or [])
+        # Completed checkpoints may predate the current validator; never bypass
+        # today's display-only safety contract just because END was persisted.
+        drafts = [
+            validate_draft(CommandDraft.model_validate(item), namespace=request.authorized_scope.namespace).model_dump(mode="json")
+            for item in final.get("drafts") or []
+        ]
         evidence_ids = [
             item.get("id")
             for item in snapshot.get("evidence") or []

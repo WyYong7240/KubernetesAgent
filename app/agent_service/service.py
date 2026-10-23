@@ -43,6 +43,42 @@ class RunClaim:
     deadline_at: datetime
 
 
+async def database_now(session: AsyncSession) -> datetime:
+    if session.get_bind().dialect.name == "postgresql":
+        return await session.scalar(select(func.clock_timestamp()))
+    return datetime.now(UTC)
+
+
+def _utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value
+
+
+async def _owned_run(session: AsyncSession, claim: RunClaim, owner: str) -> AnalysisRun | None:
+    # attempts is the fencing generation, including when the same owner is reused.
+    run = await session.scalar(
+        select(AnalysisRun).where(
+            AnalysisRun.id == claim.run_id,
+            AnalysisRun.status == AnalysisRunStatus.RUNNING,
+            AnalysisRun.lease_owner == owner,
+            AnalysisRun.attempts == claim.attempts,
+        ).with_for_update()
+    )
+    if run is None or run.lease_expires_at is None:
+        return None
+    if _utc(run.lease_expires_at) <= await database_now(session):
+        return None
+    return run
+
+
+async def renew_run(session: AsyncSession, claim: RunClaim, *, owner: str) -> bool:
+    run = await _owned_run(session, claim, owner)
+    if run is None:
+        return False
+    run.lease_expires_at = await database_now(session) + timedelta(seconds=claim.settings.lease_seconds)
+    await session.flush()
+    return True
+
+
 async def chat_turn(
     session: AsyncSession,
     agent: ChatAgent,
@@ -247,7 +283,7 @@ async def cancel_run(session: AsyncSession, run_id: UUID) -> AnalysisRun:
     run = await get_run(session, run_id, for_update=True)
     if run.status in TERMINAL_STATES:
         return run
-    now = datetime.now(UTC)
+    now = await database_now(session)
     run.cancel_requested_at = now
     if run.status is AnalysisRunStatus.QUEUED:
         run.status = AnalysisRunStatus.CANCELED
@@ -318,18 +354,10 @@ async def complete_run(
     result: AnalysisResult | None,
     error_code: str | None = None,
 ) -> bool:
-    run = await session.scalar(
-        select(AnalysisRun)
-        .where(
-            AnalysisRun.id == claim.run_id,
-            AnalysisRun.status == AnalysisRunStatus.RUNNING,
-            AnalysisRun.lease_owner == owner,
-        )
-        .with_for_update()
-    )
+    run = await _owned_run(session, claim, owner)
     if run is None:
         return False
-    now = datetime.now(UTC)
+    now = await database_now(session)
     if run.cancel_requested_at is not None:
         run.status = AnalysisRunStatus.CANCELED
         run.error_code = "canceled_during_run"
@@ -338,6 +366,8 @@ async def complete_run(
         run.lease_expires_at = None
         await session.flush()
         return True
+    if result is not None and run.deadline_at is not None and _utc(run.deadline_at) <= now:
+        error_code = "run_timeout"
     if error_code is not None:
         run.status = AnalysisRunStatus.FAILED
         run.error_code = error_code
@@ -381,7 +411,14 @@ async def recover_expired_runs(
         )
     ).all()
     for run in runs:
-        if run.attempts < max_attempts:
+        if run.cancel_requested_at is not None:
+            run.status = AnalysisRunStatus.CANCELED
+            run.error_code = "canceled_during_run"
+            run.finished_at = now
+            run.lease_owner = None
+            run.lease_expires_at = None
+            run.deadline_at = None
+        elif run.attempts < max_attempts:
             run.status = AnalysisRunStatus.QUEUED
             run.lease_owner = None
             run.lease_expires_at = None
