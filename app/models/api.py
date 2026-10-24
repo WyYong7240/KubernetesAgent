@@ -105,6 +105,10 @@ class WorkOrderResponse(BaseModel):
     id: UUID
     status: WorkOrderStatus
     automation_mode: AutomationMode
+    control_mode: str = "manual"
+    control_revision: int = 1
+    mode_source: str = "event"
+    agent_session_id: str | None = None
     priority: int
     attempt_count: int
     auto_retry_count: int = Field(description="Automatic context retries in the current manual attempt")
@@ -216,6 +220,7 @@ class WorkOrderDetailResponse(WorkOrderResponse):
     audit_events: list[AuditEventResponse]
     context: FaultContextResponse | None = None
     analysis_request: AnalysisRequestResponse | None = None
+    command_plans: list[dict[str, Any]] = Field(default_factory=list)
 
 class SessionMessageResponse(BaseModel):
     role: str
@@ -241,6 +246,7 @@ class WorkOrderSessionResponse(BaseModel):
 
     work_order_id: UUID
     agent_session_id: str
-    run_id: UUID
+    run_id: UUID | None = None
     messages: list[SessionMessageResponse]
     runs: list[SessionRunResponse]
+    command_plans: list[dict[str, Any]] = Field(default_factory=list)

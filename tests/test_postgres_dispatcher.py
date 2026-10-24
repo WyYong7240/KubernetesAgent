@@ -144,7 +144,7 @@ async def seed_context(database) -> UUID:
         await session.execute(
             update(WorkOrder)
             .where(WorkOrder.id == order.id)
-            .values(next_run_at=func.clock_timestamp() - timedelta(seconds=1))
+            .values(next_run_at=func.clock_timestamp() - timedelta(days=1))
         )
     collector = ContextCollector(
         CONTEXT_SETTINGS,

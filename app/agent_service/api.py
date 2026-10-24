@@ -7,7 +7,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -244,6 +244,7 @@ async def chat(
 )
 async def get_session_view(
     session_id: str,
+    before_sequence: int | None = Query(default=None, ge=1),
     session: AsyncSession = Depends(get_session),
 ) -> SessionView:
     try:
@@ -252,7 +253,7 @@ async def get_session_view(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found.") from error
     try:
         async with session.begin():
-            agent_session, messages, runs = await load_session_view(session, parsed)
+            agent_session, messages, runs = await load_session_view(session, parsed, before_sequence=before_sequence)
     except SessionNotFoundError as error:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found.") from error
     return SessionView(
@@ -284,3 +285,20 @@ async def get_session_view(
             for run in runs
         ],
     )
+
+
+class EnsureSessionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    work_order_id: UUID
+
+
+@router.post("/work-order-sessions/ensure", dependencies=[Depends(verify_internal_token)])
+async def ensure_session(payload: EnsureSessionRequest, session: AsyncSession = Depends(get_session)):
+    from app.agent_service.service import ensure_work_order_session
+    try:
+        async with session.begin():
+            row = await ensure_work_order_session(session, payload.work_order_id)
+    except IntegrityError:
+        async with session.begin():
+            row = await ensure_work_order_session(session, payload.work_order_id)
+    return {"session_id": str(row.id), "work_order_id": str(row.work_order_id), "session_type": "work_order"}

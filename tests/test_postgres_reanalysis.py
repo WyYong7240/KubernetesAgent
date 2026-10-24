@@ -153,6 +153,8 @@ async def test_reanalysis_round_dispatches_and_imports_again(database):
     assert (await order(database, order_id)).status is WorkOrderStatus.DIAGNOSING
     assert (await latest_outbox(database)).status is AnalysisRequestStatus.SUBMITTED
 
+    # Query the accepted Session binding rather than the pre-submit row snapshot.
+    second = await latest_outbox(database)
     result = await MockDiagnosisEngine().run(AnalysisRequest.model_validate(second.input_payload))
     gateway.snapshot = make_snapshot(second, state=AnalysisState.SUCCEEDED, result=result)
     assert await dispatcher.reconcile_once() is True

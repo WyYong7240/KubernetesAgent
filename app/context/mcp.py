@@ -19,6 +19,7 @@ PROTOCOL_VERSION = "2025-06-18"
 class McpResult:
     text: str
     is_error: bool
+    truncated: bool = False
 
 
 class McpToolRejected(AdapterRejected):
@@ -176,8 +177,9 @@ class McpClient:
         text = "".join(
             part.get("text", "") for part in content if isinstance(part, dict) and part.get("type") == "text"
         )
-        if len(text) > self._max_response_chars:
+        truncated = len(text) > self._max_response_chars
+        if truncated:
             text = text[: self._max_response_chars]
         if result.get("isError"):
             raise McpToolRejected(redact_text(text, max_chars=500))
-        return McpResult(text=text, is_error=False)
+        return McpResult(text=text, is_error=False, truncated=truncated)

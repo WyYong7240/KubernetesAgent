@@ -10,7 +10,7 @@ from app.agent_service.schemas import DiagnosisOutput, PlanOutput
 from app.context.redaction import redact_context_value, redact_text
 
 
-PROMPT_VERSION = "pr5-2"
+PROMPT_VERSION = "pr6a-1"
 REPAIR_INSTRUCTION = "上一次输出不符合约定 schema，请严格按 schema 重新输出，不要新增字段或解释。"
 
 
@@ -79,6 +79,7 @@ def compact_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
         "source_event": snapshot.get("source_event"),
         "supplementary_inputs": snapshot.get("supplementary_inputs") or [],
         "target": {key: value for key, value in target.items() if key != "raw_text"},
+        "policy_facts": snapshot.get("policy_facts"),
         "logs": [
             {"pod": item.get("pod"), "text": redact_text(str(item.get("text") or "")[-4000:])}
             for item in (snapshot.get("logs") or [])[:2]
@@ -204,7 +205,7 @@ class OpenAIDiagnosisModel:
     def _messages(snapshot: dict[str, Any], schema: type) -> list[dict[str, str]]:
         instruction = (
             "你是 Kubernetes 只读诊断助手。只依据给出的证据判断，证据不足时写入 "
-            "missing_information，不得编造；不要输出执行写入的命令。"
+            "missing_information，不得编造。回复 supplementary_inputs 中最近的用户问题，参考其中标注的历史；历史观点不能替代证据。仅提出候选计划，不调用执行工具。"
             "只输出 JSON，不要 Markdown 代码块或解释。JSON 必须符合以下 schema：\n"
             + json.dumps(schema.model_json_schema(), ensure_ascii=False)
         )
@@ -230,12 +231,22 @@ class OpenAIDiagnosisModel:
                 "role": "user",
                 "content": "已得诊断（JSON）：\n"
                 + diagnosis.model_dump_json()
-                + "\n请只给出只读 kubectl 草案（get/describe/logs/top，rollout 仅 status/history）。"
+                + "\n旧 drafts 返回空列表。请将建议放入 candidates，最多五项；每项是独立备选计划，不表示按顺序执行。"
+                "候选可为只读查询，或 Deployment 扩容(scale)及滚动重启(restart)。禁止缩容和其他变更。"
+                "scale 只允许增加 1 至 5 个副本，最终不超过 50；HPA 管理或事实未知时不建议扩容。"
+                "变更目标必须是快照中的目标，preconditions 含 kind/name/uid/resource_version/replicas。"
+                "expected_change 写清预期差异；evidence_refs 只能引用快照证据且不得为空。"
+                "扩容 rollback.command_spec 必须恢复快照副本数，failure_action=restore_replicas；"
+                "重启不可逆，rollback=null，failure_action=escalate_manual。"
+                "verification 使用 deployment_available_replicas、pod_ready_ratio、error_rate 或 latency_p95_seconds，"
+                "包含有意义的 operator/threshold 和 30 至 3600 秒窗口。查询无 preconditions/rollback/expected_change。"
+                "若 policy_facts 缺失，仍可提出候选但不能编造缺失事实；控制面会独立拒绝不完整计划。"
                 "每条 display_command 必须以 kubectl 子命令开头，并显式带 -n namespace；"
                 "resource_kind/resource_name/namespace 必须与 command_spec 一致。"
-                "arguments 仅包含实际显示的选项：output、selector、field_selector、container、tail、"
-                "previous、since、timestamps、limit_bytes、timeout、watch、revision、show_labels；"
-                "rollout 额外用 action 表示 status 或 history。不要在 arguments 重复资源与 namespace。"
+                "arguments 仅包含实际显示的选项：output、container、tail、replicas；"
+                "rollout 用 action=status/history；滚动重启的 command_spec.subcommand=restart，arguments={action:restart}，"
+                "display_command 使用 kubectl rollout restart deployment/name -n namespace。"
+                "不要在 arguments 重复资源与 namespace。"
                 "仅支持 Pod/Deployment/ReplicaSet/StatefulSet/DaemonSet/Job/CronJob/Service/Endpoints/Event，"
                 "不得查询 Secret、跨 namespace 或使用 shell 语法，没有把握就返回空列表。只输出 JSON。",
             }

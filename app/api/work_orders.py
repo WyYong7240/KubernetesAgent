@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from app.policy.views import plan_responses
+
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Response, status
@@ -42,6 +44,10 @@ def work_order_response(work_order: WorkOrder) -> WorkOrderResponse:
         id=work_order.id,
         status=work_order.status,
         automation_mode=work_order.automation_mode,
+        control_mode=work_order.control_mode or "manual",
+        control_revision=work_order.control_revision or 1,
+        mode_source=work_order.mode_source or "event",
+        agent_session_id=work_order.agent_session_id,
         priority=work_order.priority,
         attempt_count=work_order.attempt_count,
         auto_retry_count=work_order.auto_retry_count,
@@ -91,6 +97,7 @@ def detail_response(work_order: WorkOrder) -> WorkOrderDetailResponse:
         ],
         context=context_response(work_order),
         analysis_request=analysis_request_response(work_order),
+        command_plans=plan_responses(work_order),
     )
 
 
@@ -257,6 +264,7 @@ async def retry_work_order(
 @router.get("/work-orders/{work_order_id}/session", response_model=WorkOrderSessionResponse)
 async def get_work_order_session(
     work_order_id: UUID,
+    before_sequence: int | None = Query(default=None, ge=1),
     session: AsyncSession = Depends(get_session),
 ) -> WorkOrderSessionResponse:
     dispatch = DispatchSettings.from_environment()
@@ -266,7 +274,7 @@ async def get_work_order_session(
         timeout=dispatch.request_timeout_seconds,
     )
     try:
-        payload = await load_work_order_session(session, work_order_id, gateway)
+        payload = await load_work_order_session(session, work_order_id, gateway, before_sequence=before_sequence)
     except WorkOrderNotFoundError as error:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Work order not found.") from error
     except WorkOrderStateError as error:
@@ -289,6 +297,7 @@ async def get_work_order_session(
         run_id=payload["run_id"],
         messages=[SessionMessageResponse.model_validate(item) for item in payload["messages"]],
         runs=[SessionRunResponse.model_validate(item) for item in payload["runs"]],
+        command_plans=payload["command_plans"],
     )
 
 

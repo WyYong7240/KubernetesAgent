@@ -98,7 +98,7 @@ async def child(args) -> None:
         await engine.dispose()
 
 
-async def acceptance() -> None:
+async def acceptance(*, change_candidate: bool = False) -> None:
     from app.context.config import ContextSettings
     from app.db.models import AnalysisRun
 
@@ -152,7 +152,11 @@ async def acceptance() -> None:
                 "occurred_at": datetime.now(UTC).isoformat(), "automation_mode": "auto_triage",
                 "scope": {"cluster": context.cluster_id, "namespace": context.allowed_namespaces[0],
                           "workload": {"kind": "Deployment", "name": "compose-post-service"}},
-                "root_cause": {"summary": "Read-only PR5 acceptance: inspect current workload health; do not infer a fault without evidence."},
+                "root_cause": {"summary": (
+                    "PR6 规划协议验收：这是合成工单，不宣称真实服务故障。请基于当前副本数提出一个 Deployment 扩容一个副本的变更候选，"
+                    "不要只给查询。即使 namespace 未接入也保留候选供控制面拒绝；仅生成结构化计划，绝不执行。"
+                    "使用快照 UID/resource_version/replicas 和证据，补偿恢复旧副本，验证 available replicas >= 新副本数。"
+                    if change_candidate else "Read-only PR5 acceptance: inspect current workload health; do not infer a fault without evidence.")},
             })
             response.raise_for_status()
             order_id = response.json()["work_order_id"]
@@ -166,7 +170,7 @@ async def acceptance() -> None:
                     if status != previous:
                         print(json.dumps({"work_order_status": status}), flush=True)
                         previous = status
-                    if status == "DIAGNOSED":
+                    if status in {"DIAGNOSED", "PLAN_READY"}:
                         break
                     if status in {"FAILED", "ESCALATED", "CANCELED"}:
                         raise RuntimeError(f"Smoke stopped in {status}")
@@ -179,9 +183,18 @@ async def acceptance() -> None:
                 row = (await connection.execute(select(AnalysisRun.attempts, AnalysisRun.result))).one()
             assert row.attempts == 1
             assert row.result["diagnosis"]["simulated"] is False
+            if change_candidate:
+                assert any(p["candidate"]["command_spec"]["subcommand"] == "scale" for p in
+                           [decision["payload"] for decision in detail.get("command_plans", [])])
+                assert all(not p["payload"]["execution_enabled"] for p in detail["command_plans"])
             print(json.dumps({"result": "ok", "processes": 5, "http_session": True,
                               "attempts": row.attempts, "runner_lease_seconds": 3,
                               "drafts": len(row.result["command_drafts"]),
+                              "plan_candidates": len(row.result.get("plan_candidates", [])),
+                              "plan_decisions": [{"accepted": p["accepted"], "reasons": p["payload"]["reasons"],
+                                                  "command": p["payload"]["candidate"].get("display_command"),
+                                                  "spec": p["payload"]["candidate"].get("command_spec"),
+                                                  "normalized": p["payload"].get("normalized")} for p in detail.get("command_plans", [])],
                               "prompt_version": row.result["diagnosis"]["prompt_version"]}), flush=True)
     finally:
         for process in processes:
@@ -208,5 +221,6 @@ if __name__ == "__main__":
     parser.add_argument("--role", choices=["control", "agent", "worker", "runner", "dispatcher"])
     parser.add_argument("--schema")
     parser.add_argument("--port", type=int)
+    parser.add_argument("--change-candidate", action="store_true", help="PR6 synthetic planning exercise; never executes a write")
     args = parser.parse_args()
-    asyncio.run(child(args) if args.role else acceptance())
+    asyncio.run(child(args) if args.role else acceptance(change_candidate=args.change_candidate))

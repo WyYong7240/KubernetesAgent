@@ -72,9 +72,15 @@ class WorkOrderService:
                 if existing is not None:
                     return existing, existing.work_order, True
 
+                from app.work_orders.interaction import resolve_mode
+                mode, mode_source = await resolve_mode(self.session, event)
+                initial_target = WorkOrderStatus.WAITING_MANUAL if mode is AutomationMode.MANUAL_ONLY else WorkOrderStatus.QUEUED
+                payload["automation_mode"] = mode.value
                 work_order = WorkOrder(
+                    control_mode="manual" if mode is AutomationMode.MANUAL_ONLY else "automatic",
+                    mode_source=mode_source,
                     status=WorkOrderStatus.RECEIVED,
-                    automation_mode=event.automation_mode,
+                    automation_mode=mode,
                     queue_name=queue_name,
                     next_run_at=await self._database_now() if initial_target is WorkOrderStatus.QUEUED else None,
                 )
@@ -142,6 +148,7 @@ class WorkOrderService:
                 selectinload(WorkOrder.audit_events),
                 selectinload(WorkOrder.fault_contexts),
                 selectinload(WorkOrder.analysis_requests),
+                selectinload(WorkOrder.command_plans),
             )
             .where(WorkOrder.id == work_order_id)
         )

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from uuid import UUID, uuid4
+from contextlib import asynccontextmanager
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,6 +13,15 @@ from app.models.enums import AnalysisRequestStatus, AuditEventType, WorkOrderSta
 from app.work_orders.service import WorkOrderNotFoundError, WorkOrderService, WorkOrderStateError
 
 
+@asynccontextmanager
+async def business_transaction(session):
+    if session.in_transaction():
+        yield
+    else:
+        async with session.begin():
+            yield
+
+
 async def request_reanalysis(
     session: AsyncSession,
     work_order_id: UUID,
@@ -19,22 +29,47 @@ async def request_reanalysis(
     actor_id: str | None = None,
     reason: str | None = None,
     context_version: int | None = None,
+    task_type: str = "diagnose_and_plan",
+    supplementary_inputs: list[dict] | None = None,
+    run_id: UUID | None = None,
+    automatic: bool = False,
+    allow_initial: bool = False,
 ) -> WorkOrder:
     """Bind an existing immutable context to a new analysis generation and Outbox row.
 
     The old result stays in history but loses its "current" status: the new Outbox row
     is the only candidate until it is dispatched and imported.
     """
-    async with session.begin():
+    async with business_transaction(session):
         order = await session.scalar(
             select(WorkOrder).where(WorkOrder.id == work_order_id).with_for_update()
         )
         if order is None:
             raise WorkOrderNotFoundError(str(work_order_id))
-        if order.status is not WorkOrderStatus.DIAGNOSED:
+        if run_id is not None:
+            existing = await session.scalar(select(AgentAnalysisRequest).where(AgentAnalysisRequest.run_id == run_id))
+            if existing is not None:
+                expected = supplementary_inputs or []
+                if existing.work_order_id != order.id or existing.input_payload.get("task_type") != task_type or next((v.get("content") for v in reversed(existing.input_payload.get("supplementary_inputs", [])) if v.get("role") == "user"), None) != next((v.get("content") for v in reversed(expected) if v.get("role") == "user"), None):
+                    raise WorkOrderStateError("Request ID was already used for different input.")
+                return order
+        if order.status not in ({WorkOrderStatus.CONTEXT_READY, WorkOrderStatus.DIAGNOSED, WorkOrderStatus.PLAN_READY} if allow_initial else {WorkOrderStatus.DIAGNOSED, WorkOrderStatus.PLAN_READY}):
             raise WorkOrderStateError(
-                f"Re-analysis is only allowed in status DIAGNOSED, not {order.status}."
+                f"Re-analysis is only allowed in status DIAGNOSED or PLAN_READY, not {order.status}."
             )
+        busy = await session.scalar(select(AgentAnalysisRequest).where(
+            AgentAnalysisRequest.work_order_id == order.id,
+            AgentAnalysisRequest.status.in_([AnalysisRequestStatus.PENDING, AnalysisRequestStatus.SUBMITTED])))
+        if busy is not None:
+            if automatic:
+                return order
+            if order.status == WorkOrderStatus.CONTEXT_READY and busy.status == AnalysisRequestStatus.PENDING and not busy.human_requested:
+                busy.status = AnalysisRequestStatus.CANCELED
+                busy.last_error_code = "superseded_by_human_start"
+            else:
+                raise WorkOrderStateError("This session already has a queued or running turn.")
+        if task_type == "discussion" and order.status == WorkOrderStatus.CONTEXT_READY:
+            raise WorkOrderStateError("Start the initial analysis before discussing its result.")
         conditions = [FaultContext.work_order_id == order.id]
         if context_version is not None:
             conditions.append(FaultContext.version == context_version)
@@ -51,13 +86,17 @@ async def request_reanalysis(
             superseded=True,
             statuses=(AnalysisRequestStatus.PENDING, AnalysisRequestStatus.SUBMITTED),
         )
-        order.analysis_generation += 1
+        order.row_version += 1
+        if task_type != "discussion":
+            order.analysis_generation += 1
         generation = order.analysis_generation
-        run_id = uuid4()
+        run_id = run_id or uuid4()
         try:
             request = AnalysisRequest(
                 work_order_id=order.id,
                 run_id=run_id,
+                task_type=task_type,
+                supplementary_inputs=supplementary_inputs or [],
                 attempt_count=order.attempt_count,
                 analysis_generation=generation,
                 context_version=context.version,
@@ -77,6 +116,7 @@ async def request_reanalysis(
         session.add(
             AgentAnalysisRequest(
                 work_order_id=order.id,
+                human_requested=not automatic,
                 fault_context_id=context.id,
                 run_id=run_id,
                 attempt_count=request.attempt_count,
@@ -95,13 +135,15 @@ async def request_reanalysis(
         }
         if reason:
             details["reason"] = reason
-        service._transition_in_transaction(
-            order,
-            WorkOrderStatus.CONTEXT_READY,
-            event_type=AuditEventType.ANALYSIS_REANALYSIS_REQUESTED,
-            actor_type="human",
-            actor_id=actor_id,
-            details=details,
-        )
+        if order.status != WorkOrderStatus.CONTEXT_READY and task_type != "discussion":
+            service._transition_in_transaction(
+                order, WorkOrderStatus.CONTEXT_READY,
+                event_type=AuditEventType.ANALYSIS_REANALYSIS_REQUESTED,
+                actor_type="human", actor_id=actor_id, details=details)
+        else:
+            from app.audit.service import append_audit_event
+            append_audit_event(session, work_order_id=order.id,
+                event_type=AuditEventType.ANALYSIS_REANALYSIS_REQUESTED,
+                actor_type="human", actor_id=actor_id, details={**details, "task_type": task_type})
         await session.flush()
     return order

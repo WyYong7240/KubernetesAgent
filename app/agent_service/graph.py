@@ -19,6 +19,7 @@ class GraphState(TypedDict, total=False):
     snapshot: dict[str, Any]
     diagnosis: dict[str, Any]
     drafts: list[dict[str, Any]]
+    candidates: list[dict[str, Any]]
 
 
 def build_graph(
@@ -42,6 +43,13 @@ def build_graph(
         plan = await model.plan(state["snapshot"], diagnosis)
         namespace = (state["request"].get("authorized_scope") or {}).get("namespace")
         drafts = [validate_draft(draft, namespace=namespace).model_dump(mode="json") for draft in plan.drafts]
+        # Candidate plans are untrusted. Their acceptance is decided independently
+        # by the control plane; rejected candidates remain visible for review.
+        return {"drafts": drafts, "candidates": [p.model_dump(mode="json") for p in plan.candidates]}
+
+    async def finalize_node(state: GraphState) -> dict[str, Any]:
+        diagnosis = DiagnosisOutput.model_validate(state["diagnosis"])
+        drafts = state.get("drafts") or []
         allowed_ids = {
             item.get("id")
             for item in state["snapshot"].get("evidence") or []
@@ -52,9 +60,6 @@ def build_graph(
         unknown = [ref for ref in cited if ref not in allowed_ids]
         if unknown:
             raise EvidenceReferenceError("diagnosis or draft cites evidence outside the snapshot")
-        return {"drafts": drafts}
-
-    async def finalize_node(state: GraphState) -> dict[str, Any]:
         return {}
 
     builder: StateGraph = StateGraph(GraphState)
@@ -62,7 +67,7 @@ def build_graph(
     builder.add_node("plan", plan_node)
     builder.add_node("finalize", finalize_node)
     builder.add_edge(START, "diagnose")
-    builder.add_edge("diagnose", "plan")
+    builder.add_conditional_edges("diagnose", lambda state: "finalize" if state["request"].get("task_type") == "discussion" else "plan")
     builder.add_edge("plan", "finalize")
     builder.add_edge("finalize", END)
     return builder.compile(checkpointer=checkpointer, interrupt_before=interrupt_before)
@@ -134,10 +139,12 @@ class LangGraphDiagnosisEngine:
         draft_refs = [ref for draft in drafts for ref in draft.get("evidence_refs") or []]
         references = list(dict.fromkeys([*evidence_ids[:20], *draft_refs]))[:30]
         return AnalysisResult(
+            schema_version="2.0",
             output_version=1,
             diagnosis=diagnosis,
             command_drafts=drafts,
             evidence_refs=references,
+            plan_candidates=final.get("candidates") or [],
         )
 
 

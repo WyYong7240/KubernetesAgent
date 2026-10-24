@@ -1,6 +1,6 @@
 <script setup>
 import { ref, onMounted, onUnmounted } from "vue";
-import K8sAgentChat from "./components/K8sAgentChat.vue";
+import AgentWorkspace from "./components/AgentWorkspace.vue";
 import WorkOrders from "./components/WorkOrders.vue";
 import AppIcon from "./components/AppIcon.vue";
 
@@ -77,7 +77,7 @@ onUnmounted(() => {
         :active="view === 'orders'"
         @select="(id) => (orderHash = id ? `#/orders/${id}` : '#/orders')"
       />
-      <div v-show="view === 'chat'" class="chat-pane"><K8sAgentChat /></div>
+      <div v-show="view === 'chat'" class="chat-pane"><AgentWorkspace :active="view === 'chat'" /></div>
     </div>
   </div>
 </template>

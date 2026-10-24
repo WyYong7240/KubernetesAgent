@@ -32,6 +32,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.include_router(work_orders_router)
+    from app.api.interaction import router as interaction_router
+    app.include_router(interaction_router)
     if runtime_settings.cors_origins:
         app.add_middleware(
             CORSMiddleware,

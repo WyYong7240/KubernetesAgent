@@ -81,6 +81,7 @@ async def main_async(args: argparse.Namespace) -> int:
                 "completeness": outcome.completeness.value,
                 "context_hash": outcome.context_hash[:16],
                 "target_uid": payload["target"].get("uid"),
+                "policy_facts": payload.get("policy_facts"),
                 "pods": payload["pods"].get("count"),
                 "events": payload["events"].get("count"),
                 "logs": [item.get("returned_lines") for item in payload.get("logs", [])],

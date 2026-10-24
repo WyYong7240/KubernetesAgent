@@ -30,9 +30,11 @@ export async function controlRequest(path, options = {}) {
       409: "工单状态已变化，本次操作未生效。请刷新后重试。",
       422: "输入不符合要求，请检查操作原因或筛选条件。",
     };
+    let detail;
+    try { const payload = await response.json(); if (typeof payload.detail === "string") detail = payload.detail; } catch {}
     throw new ApiError(
       response.status,
-      messages[response.status] ||
+      detail || messages[response.status] ||
         `工单服务暂时不可用（${response.status}），请稍后重试。`,
     );
   }

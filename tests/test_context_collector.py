@@ -23,10 +23,15 @@ metadata:
     service: compose-post-service
 spec:
   replicas: 4
+  strategy:
+    type: RollingUpdate
   selector:
     matchLabels:
       service: compose-post-service
   template:
+    metadata:
+      labels:
+        service: compose-post-service
     spec:
       containers:
       - name: compose-post-service
@@ -62,7 +67,10 @@ class FakeMcp:
         self.calls.append((name, arguments or {}))
         if name in self.errors:
             raise self.errors[name]
-        return McpResult(text=self.responses[name], is_error=False)
+        key = "namespace_get" if name == "resources_get" and arguments.get("kind") == "Namespace" else name
+        if name == "resources_list":
+            key = "hpa_list" if arguments.get("kind") == "HorizontalPodAutoscaler" else "pdb_list"
+        return McpResult(text=self.responses[key], is_error=False)
 
 
 class FakePrometheus:
@@ -132,6 +140,9 @@ def responses(**overrides) -> dict[str, str]:
         "events_list": "# No events found\n",
         "pods_top": "NAMESPACE   NAME   CPU   MEMORY\n",
         "pods_log": "2026-10-21 starting service\n",
+        "namespace_get": 'kind: Namespace\nmetadata:\n  name: social-network\n  labels:\n    ops-agent.io/enrolled: "true"\n',
+        "hpa_list": "kind: List\nitems: []\n",
+        "pdb_list": "kind: List\nitems: []\n",
     }
     data.update(overrides)
     return data
@@ -229,8 +240,12 @@ async def test_payload_budget_drops_raw_logs_first():
 
 
 async def test_context_hash_is_stable_for_identical_evidence():
-    first = await collector(FakeMcp(responses()), FakePrometheus()).collect(claim())
-    second = await collector(FakeMcp(responses()), FakePrometheus()).collect(claim())
+    frozen = datetime.now(UTC)
+    a = collector(FakeMcp(responses()), FakePrometheus())
+    b = collector(FakeMcp(responses()), FakePrometheus())
+    a._now = b._now = lambda: frozen
+    first = await a.collect(claim())
+    second = await b.collect(claim())
     assert first.context_hash == second.context_hash
     assert len(first.context_hash) == 64
 

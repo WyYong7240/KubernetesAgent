@@ -220,6 +220,8 @@ class ContextCollector:
             await self._collect_events(mcp, scope, recorder, errors, payload, deadline)
             await self._collect_top(mcp, scope, recorder, errors, payload, deadline)
             await self._collect_logs(mcp, scope, recorder, errors, payload, deadline)
+            if scope.kind == "Deployment":
+                await self._collect_policy_facts(mcp, scope, recorder, errors, payload, deadline)
         finally:
             await mcp.close()
 
@@ -230,7 +232,7 @@ class ContextCollector:
             payload["missing"].append("payload_truncated")
         completeness = (
             ContextCompleteness.PARTIAL
-            if errors or truncated or "pod_membership_unverified" in payload["missing"]
+            if errors or truncated or any(key in payload["missing"] for key in ("pod_membership_unverified", "policy_safety_unknown"))
             else ContextCompleteness.COMPLETE
         )
         collected_at = self._now()
@@ -315,6 +317,130 @@ class ContextCollector:
         document = self._parse_yaml(text)
         payload["target"] = self._summarize_target(scope, document, text)
         recorder.add(source="k8s_mcp", operation="resources_get", status="ok", attempt=attempt)
+
+    async def _collect_policy_facts(self, mcp, scope, recorder, errors, payload, deadline):
+        """Bounded read-only safety inputs. Unparsed/truncated lists stay unknown."""
+        facts: dict[str, Any] = {"collected_at": self._now().isoformat(), "enrolled": None,
+                                 "hpa_enabled": None, "pdb_disruptions_allowed": None}
+        payload["policy_facts"] = facts
+        requests = [
+            ("namespace", "resources_get", {"apiVersion": "v1", "kind": "Namespace", "name": scope.namespace}),
+            ("hpa", "resources_list", {"apiVersion": "autoscaling/v2", "kind": "HorizontalPodAutoscaler", "namespace": scope.namespace}),
+            ("pdb", "resources_list", {"apiVersion": "policy/v1", "kind": "PodDisruptionBudget", "namespace": scope.namespace}),
+        ]
+        documents = {}
+        for key, tool, arguments in requests:
+            attempt = await self._attempt("k8s_mcp", "policy_" + key,
+                                          lambda t=tool, a=arguments: mcp.call_tool(t, a), deadline=deadline)
+            document = self._parse_yaml(attempt.value.text) if attempt.value else None
+            if attempt.value and attempt.value.truncated:
+                attempt.error_code = "policy_facts_truncated"
+            if key != "namespace" and attempt.value and not attempt.error_code:
+                if attempt.value.truncated:
+                    attempt.error_code = "policy_list_truncated"
+                elif not isinstance(document, dict):
+                    document = await self._policy_list_document(mcp, scope, arguments, attempt.value.text,
+                                                                recorder, errors, deadline)
+            valid = isinstance(document, dict)
+            if key == "namespace":
+                valid = valid and document.get("kind") == "Namespace" and (document.get("metadata") or {}).get("name") == scope.namespace
+            else:
+                valid = valid and isinstance(document.get("items"), list) and len(document["items"]) <= self.settings.max_workloads and not (document.get("metadata") or {}).get("continue")
+            if not attempt.error_code and not valid:
+                attempt.error_code = "policy_facts_unparsed"
+            self._record_error(recorder, errors, source="k8s_mcp", operation="policy_" + key,
+                               attempt=attempt, status="error" if attempt.error_code else "ok")
+            if not attempt.error_code:
+                documents[key] = document
+        namespace = documents.get("namespace")
+        if namespace:
+            facts["enrolled"] = (namespace.get("metadata", {}).get("labels") or {}).get("ops-agent.io/enrolled") == "true"
+        hpa = documents.get("hpa")
+        if hpa is not None:
+            items = hpa["items"]
+            if all(isinstance(i, dict) and (i.get("metadata") or {}).get("namespace") == scope.namespace
+                   and isinstance((i.get("spec") or {}).get("scaleTargetRef"), dict)
+                   and all(isinstance(i["spec"]["scaleTargetRef"].get(k), str) and i["spec"]["scaleTargetRef"][k] for k in ("kind", "name")) for i in items):
+                facts["hpa_enabled"] = any((i["spec"]["scaleTargetRef"].get("kind"), i["spec"]["scaleTargetRef"].get("name")) == (scope.kind, scope.name) for i in items)
+        pdb = documents.get("pdb")
+        labels = (payload["target"].get("spec") or {}).get("template_labels")
+        if pdb is not None and labels:
+            allowances = []
+            for item in pdb["items"]:
+                if not isinstance(item, dict) or (item.get("metadata") or {}).get("namespace") != scope.namespace:
+                    break
+                selector = (item.get("spec") or {}).get("selector")
+                # Null selector selects nothing; empty policy/v1 selector selects all.
+                if selector is None:
+                    continue
+                if not self._valid_selector(selector):
+                    break
+                empty_selector = not selector.get("matchLabels") and not selector.get("matchExpressions")
+                if empty_selector or self._pod_matches(scope, {"target": {"spec": {"selector": selector}}}, {"labels": labels}):
+                    value = (item.get("status") or {}).get("disruptionsAllowed")
+                    metadata, status = item.get("metadata") or {}, item.get("status") or {}
+                    if (type(value) is not int or value < 0 or not metadata.get("generation")
+                            or status.get("observedGeneration") != metadata.get("generation")):
+                        break
+                    allowances.append(value)
+            else:
+                facts["pdb_disruptions_allowed"] = min(allowances) if allowances else 1
+        facts["evidence_refs"] = [i["id"] for i in recorder.items if i["operation"].startswith("policy_") and i["status"] == "ok"]
+        if any(facts[key] is None for key in ("enrolled", "hpa_enabled", "pdb_disruptions_allowed")):
+            payload["missing"].append("policy_safety_unknown")
+
+    @staticmethod
+    def _valid_selector(selector):
+        if not isinstance(selector, dict) or set(selector) - {"matchLabels", "matchExpressions"}:
+            return False
+        labels = selector.get("matchLabels", {})
+        expressions = selector.get("matchExpressions", [])
+        if not isinstance(labels, dict) or not isinstance(expressions, list):
+            return False
+        for item in expressions:
+            if not isinstance(item, dict) or not isinstance(item.get("key"), str):
+                return False
+            op, values = item.get("operator"), item.get("values", [])
+            if not isinstance(values, list) or any(not isinstance(v, str) for v in values):
+                return False
+            if op in {"In", "NotIn"} and not values:
+                return False
+            if op in {"Exists", "DoesNotExist"} and values:
+                return False
+            if op not in {"In", "NotIn", "Exists", "DoesNotExist"}:
+                return False
+        return all(isinstance(k, str) and isinstance(v, str) for k, v in labels.items())
+
+    async def _policy_list_document(self, mcp, scope, arguments, text, recorder, errors, deadline):
+        # This MCP returns an empty text block for a successful empty list and
+        # a table otherwise. Never infer absence after errors or truncation.
+        lines = text.strip().splitlines()
+        if not lines or text.strip() in {"No resources found", "# No resources found"}:
+            return {"items": []}
+        if lines[0].split()[:4] != ["NAMESPACE", "APIVERSION", "KIND", "NAME"]:
+            return None
+        if len(lines) - 1 > self.settings.max_workloads:
+            return None
+        items = []
+        for line in lines[1:]:
+            columns = line.split()
+            if len(columns) < 4 or columns[:3] != [scope.namespace, arguments["apiVersion"], arguments["kind"]]:
+                return None
+            name = columns[3]
+            if len(name) > 253 or not re.fullmatch(r"[a-z0-9]([-a-z0-9.]*[a-z0-9])?", name):
+                return None
+            attempt = await self._attempt("k8s_mcp", "policy_object", lambda: mcp.call_tool(
+                "resources_get", {**arguments, "name": name}), deadline=deadline)
+            obj = self._parse_yaml(attempt.value.text) if attempt.value and not attempt.value.truncated else None
+            metadata = (obj.get("metadata") or {}) if isinstance(obj, dict) else {}
+            if not attempt.error_code and (not obj or obj.get("kind") != arguments["kind"] or metadata.get("name") != name or metadata.get("namespace") != scope.namespace):
+                attempt.error_code = "policy_object_unparsed"
+            self._record_error(recorder, errors, source="k8s_mcp", operation="policy_object:" + name,
+                               attempt=attempt, status="error" if attempt.error_code else "ok")
+            if attempt.error_code:
+                return None
+            items.append(obj)
+        return {"items": items}
 
     async def _collect_pods(
         self,
@@ -676,6 +802,9 @@ class ContextCollector:
             summary["spec"] = {
                 "replicas": spec.get("replicas"),
                 "selector": spec.get("selector"),
+                "template_labels": ((spec.get("template") or {}).get("metadata") or {}).get("labels"),
+                "strategy": spec.get("strategy"),
+                "paused": spec.get("paused", False),
                 "containers": [
                     {"name": item.get("name"), "image": item.get("image")}
                     for item in ((spec.get("template") or {}).get("spec") or {}).get("containers") or []

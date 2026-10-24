@@ -1,0 +1,22 @@
+<script setup>
+import {ref,onMounted,onUnmounted,watch} from 'vue';
+import K8sAgentChat from './K8sAgentChat.vue';
+import WorkOrderConversation from './WorkOrderConversation.vue';
+import {controlRequest} from '../api';
+import {statusLabel} from '../workOrders';
+const props=defineProps({active:Boolean});
+const tab=ref('ordinary'), selected=ref(''), rows=ref([]), page=ref(1), total=ref(0), error=ref('');
+let timer, loading=false;
+function sync(){const m=location.hash.match(/^#\/chat\/work-orders(?:\/([0-9a-f-]{36}))?/i);tab.value=m?'orders':'ordinary';selected.value=m?.[1]||'';if(tab.value==='orders')load();}
+async function load(){if(loading)return;loading=true;try{const result=await controlRequest(`/work-order-sessions?page=${page.value}&page_size=20`);rows.value=result.items;total.value=result.total;error.value='';}catch(e){error.value=e.message;}finally{loading=false;}}
+watch(()=>props.active,v=>{if(v&&tab.value==='orders')load();});
+onMounted(()=>{sync();window.addEventListener('hashchange',sync);timer=setInterval(()=>{if(props.active&&tab.value==='orders'&&!document.hidden)load();},5000);});
+onUnmounted(()=>{clearInterval(timer);window.removeEventListener('hashchange',sync);});
+</script>
+<template><div class="agent-workspace"><nav class="conversation-tabs"><a href="#/chat" :class="{selected:tab==='ordinary'}">普通对话</a><a href="#/chat/work-orders" :class="{selected:tab==='orders'}">工单会话</a></nav>
+<div v-show="tab==='ordinary'" class="ordinary"><K8sAgentChat/></div>
+<div v-show="tab==='orders'" class="work-order-layout"><aside class="order-directory"><h3>工单会话 <span>{{total}}</span></h3><p>自动分析和人工处理均保留在这里。</p><button @click="load">刷新目录</button><p v-if="error" role="alert">{{error}}</p><a v-for="row in rows" :key="row.id" :href="`#/chat/work-orders/${row.id}`" :class="{selected:row.id===selected}"><strong>工单 {{row.id.slice(0,8).toUpperCase()}}</strong><span>{{['PENDING','SUBMITTED'].includes(row.run_status) ? 'Agent 处理中' : statusLabel(row.status)}} · {{row.control_mode==='manual'?'人工':'自动'}}</span><small v-if="row.session_preview" :title="row.session_preview">{{row.session_preview}}</small></a><p v-if="!rows.length&&!error">采集上下文后，工单会话会出现在这里。</p><div class="pagination"><button :disabled="page===1" @click="page--;load()">上一页</button><span>{{page}}</span><button :disabled="page*20>=total" @click="page++;load()">下一页</button></div></aside>
+<WorkOrderConversation v-if="selected" :key="selected" :order-id="selected" :active="active&&tab==='orders'"/><div v-else class="empty">选择工单，查看自动分析记录或继续处理。</div></div>
+</div></template>
+<style scoped>.agent-workspace{display:flex;flex-direction:column;height:100%;min-height:0}.conversation-tabs{display:flex;gap:10px;padding:10px 20px;background:white;border-bottom:1px solid #e0e7e1}.conversation-tabs a{font-size:13px;color:#60766a;text-decoration:none;padding:7px 14px;border-radius:6px}.conversation-tabs a.selected{background:#e8f4ec;color:#106143;font-weight:600}.ordinary{flex:1;min-height:0}.work-order-layout{display:grid;grid-template-columns:240px minmax(0,1fr);grid-template-rows:minmax(0,1fr);flex:1;min-height:0}.order-directory{overflow:auto;padding:16px;border-right:1px solid #e0e7e1;background:#f5f8f6;font-size:12px;box-sizing:border-box}.order-directory h3{font-size:14px}.order-directory p{color:#7e8f84;line-height:1.7}.order-directory a{display:grid;gap:7px;padding:12px;margin-top:8px;border:1px solid transparent;border-radius:8px;text-decoration:none;color:#485e50}.order-directory a.selected{background:white;border-color:#bfd4c5}.order-directory a small{max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#718478;font-size:11px}.order-directory a span{font-size:11px;color:#7c8e80}.pagination{display:flex;justify-content:space-between;align-items:center;margin-top:16px}button{background:white;border:1px solid #d4dfd7;padding:6px 9px;border-radius:5px;color:#42634b;cursor:pointer}button:disabled{opacity:.4}.empty{padding:60px 20px;text-align:center;color:#819286;font-size:14px}@media(max-width:800px){.work-order-layout{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}.order-directory{max-height:94px;padding:10px;border-bottom:1px solid #dce5df;display:flex;gap:8px;align-items:center;overflow:auto}.order-directory h3,.order-directory a,.order-directory>button,.pagination{flex-shrink:0;white-space:nowrap}.order-directory>p,.order-directory a small{display:none}.order-directory a{margin:0;padding:8px}.pagination{margin:0;gap:8px}}
+</style>

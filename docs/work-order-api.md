@@ -1,6 +1,14 @@
 # PR3 工单工作台 API
 
-控制面入口为 `app.main:app`，开发端口为 `38889`。工单与 Chat 使用独立后端；Chat 继续使用旧服务的 `/api/chat`，不将普通聊天线程作为工单 Session。
+2026-10-24 实现更新：PR6A 已新增阶段门控、模式配置、工单 Chat 会话与多轮草案交互；实际交付范围和验收状态见 [PR6A 交付记录](pr6a-acceptance.md)。后续章节包含历史交付记录和目标设计，当前实现以交付记录为准；沙箱／dry-run、审批和执行仍未开放。
+
+## 2026-10-24 PR6A 交付与后续范围
+
+PR6A 已按 [工单自动／人工处理与会话交互设计](work-order-interaction-design.md) 交付模式配置、人工接管、阶段启动与可交互会话。自动工单的分析与草案记录可从 Chat 的工单会话目录访问；人工逐阶段启动，开始分析后自动注入上下文并给首版草案，同 Session 可多轮讨论或生成新版。当前自动上限到草案，提交候选校验的 UI 入口禁用、API 返回 501；PR8 接入校验后，人工选择版本并显式提交，自动模式按配置推进。下一步 PR7 完成可信身份、权限与审计约束；后续校验、审批与执行依赖 PR8–PR11。
+
+以下保留原有接口与页面的交付记录，实际行为以各版本说明为准。
+
+控制面入口为 `app.main:app`，开发端口为 `38889`。工单与 Chat 使用独立后端；Chat 默认代理独立 Agent 服务的 `/api/chat`；工单会话经控制面绑定访问，不将普通聊天线程作为工单 Session。
 
 ## 分页查询
 
@@ -107,3 +115,12 @@ X-Actor-Id: local-developer
 ![PR5 分析结果与 Session 历史](images/pr5-analysis.png)
 
 ![PR5 故障上下文证据](images/pr5-context.png)
+
+
+## PR6 计划投影（2026-10-23）
+
+`GET /api/v1/work-orders/{id}` 与 `GET /api/v1/work-orders/{id}/session` 新增 `command_plans`，包含 `id/version/run_id/analysis_generation/accepted/intent/plan_hash/current/payload/created_at`。payload 保存候选、控制面规范参数、拒绝原因、风险、预期差异、绑定及快照。Session 接口通过 HTTP 读取 Agent 历史，再附加控制面自己的决策，不跨服务写消息表。
+
+`current` 只表示属于当前分析轮次且工单停在 DIAGNOSED/PLAN_READY，不表示仍满足未来执行条件。每项候选为独立备选计划，查询不会进入变更链；存在拒绝时保留诊断和全部决策。`POST /api/v1/work-orders/{id}/reanalyze` 支持 DIAGNOSED/PLAN_READY，生成新 Run/计划版本并保留旧版本；已经进入后续验证/审批状态则拒绝。此接口复用原上下文，不刷新过期快照。
+
+详见 [PR6 交付记录](pr6-acceptance.md)。

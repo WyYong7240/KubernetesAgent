@@ -5,7 +5,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
-    BigInteger, CheckConstraint, DateTime, Enum, ForeignKey, Index, Integer, JSON, String, Text,
+    BigInteger, Boolean, CheckConstraint, DateTime, Enum, ForeignKey, Index, Integer, JSON, String, Text,
     UniqueConstraint, Uuid, func, text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -45,6 +45,10 @@ class WorkOrder(Base):
     automation_mode: Mapped[AutomationMode] = mapped_column(
         enum_column(AutomationMode, "automation_mode"), nullable=False
     )
+    control_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="manual", server_default="manual")
+    control_revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    mode_source: Mapped[str] = mapped_column(String(32), nullable=False, default="event", server_default="event")
+    agent_session_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     priority: Mapped[int] = mapped_column(Integer, nullable=False, default=100, server_default="100")
     attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     auto_retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
@@ -74,12 +78,40 @@ class WorkOrder(Base):
     analysis_requests: Mapped[list["AgentAnalysisRequest"]] = relationship(
         back_populates="work_order", order_by="AgentAnalysisRequest.created_at"
     )
+    command_plans: Mapped[list["CommandPlan"]] = relationship(back_populates="work_order", order_by="CommandPlan.version")
 
     __table_args__ = (
+        CheckConstraint("control_mode IN ('manual', 'automatic')", name="ck_work_orders_control_mode"),
+        CheckConstraint("control_revision >= 1", name="ck_work_orders_control_revision"),
         CheckConstraint("auto_retry_count >= 0", name="ck_work_orders_auto_retry_nonnegative"),
         CheckConstraint("lease_generation >= 0", name="ck_work_orders_generation_nonnegative"),
         CheckConstraint("analysis_generation >= 0", name="ck_work_orders_analysis_generation_nonnegative"),
         Index("ix_work_orders_queue_due", "queue_name", "status", "next_run_at"),
+    )
+
+
+class CommandPlan(Base):
+    """Append-only control-plane decision for one independent candidate plan."""
+    __tablename__ = "command_plans"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    work_order_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("work_orders.id", ondelete="RESTRICT"), nullable=False, index=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    run_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    candidate_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    analysis_generation: Mapped[int] = mapped_column(Integer, nullable=False)
+    accepted: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    intent: Mapped[str] = mapped_column(String(16), nullable=False)
+    plan_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    work_order: Mapped[WorkOrder] = relationship(back_populates="command_plans")
+
+    __table_args__ = (
+        UniqueConstraint("work_order_id", "version", name="uq_command_plans_order_version"),
+        UniqueConstraint("run_id", "candidate_index", name="uq_command_plans_run_candidate"),
+        CheckConstraint("version >= 1 AND candidate_index >= 0 AND analysis_generation >= 1", name="ck_command_plans_positive"),
+        CheckConstraint("intent IN ('query', 'change', 'unknown')", name="ck_command_plans_intent"),
     )
 
 
@@ -203,6 +235,7 @@ class AgentAnalysisRequest(Base):
         default=AnalysisRequestStatus.PENDING,
         server_default=AnalysisRequestStatus.PENDING.value,
     )
+    human_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     dispatch_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     lease_owner: Mapped[str | None] = mapped_column(String(128), nullable=True)
@@ -224,7 +257,10 @@ class AgentAnalysisRequest(Base):
 
     __table_args__ = (
         UniqueConstraint("run_id", name="uq_analysis_requests_run_id"),
-        UniqueConstraint("work_order_id", "analysis_generation", name="uq_analysis_requests_work_order_generation"),
+        Index("uq_analysis_requests_plan_generation", "work_order_id", "analysis_generation", unique=True,
+              postgresql_where=text("coalesce(input_payload->>'task_type', 'diagnose_and_plan') <> 'discussion'"),
+              sqlite_where=text("coalesce(json_extract(input_payload, '$.task_type'), 'diagnose_and_plan') <> 'discussion'")),
+
         CheckConstraint("dispatch_attempts >= 0", name="ck_analysis_requests_dispatch_nonnegative"),
         CheckConstraint("attempt_count >= 0", name="ck_analysis_requests_attempt_nonnegative"),
         Index("ix_analysis_requests_status_due", "status", "next_attempt_at"),
@@ -367,3 +403,14 @@ class AnalysisRun(Base):
         CheckConstraint("analysis_generation >= 1", name="ck_analysis_runs_generation_positive"),
         CheckConstraint("context_version >= 1", name="ck_analysis_runs_context_version_positive"),
     )
+
+
+class WorkflowPolicy(Base):
+    """Append-only revisions of local development workflow defaults."""
+    __tablename__ = "workflow_policies"
+    revision: Mapped[int] = mapped_column(Integer, primary_key=True)
+    default_mode: Mapped[str] = mapped_column(String(32), nullable=False)
+    sources: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    actor_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    reason: Mapped[str] = mapped_column(String(1000), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())

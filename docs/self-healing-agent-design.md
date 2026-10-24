@@ -1,6 +1,8 @@
 # Kubernetes 自检自愈运维助手：详细设计与实施计划
 
-> 状态：已确认的设计基线；2026-10-20 修订为独立 Agent 服务与工单 Session 架构。2026-10-21 同步：PR1–PR4 已交付；PR5 进行中（服务基础、内部协议、Dispatcher/Reconciler、`DIAGNOSING`、结果导入与显式重新分析已落地，诊断仍为 mock 引擎）
+2026-10-24 实现更新：PR6A 已新增阶段门控、模式配置、工单 Chat 会话与多轮草案交互；实际交付范围和验收状态见 [PR6A 交付记录](pr6a-acceptance.md)。后续章节包含历史交付记录和目标设计，当前实现以交付记录为准；沙箱／dry-run、审批和执行仍未开放。
+
+> 状态：已确认的设计基线；2026-10-24 修订自动／人工阶段控制与可交互工单 Session。PR1–PR6 当前交付范围见实现计划；PR6A 基础交互已实现并验收，本文后续验证／执行目标不等同于已实现功能。
 >
 > 范围：在当前 KubernetesAgent 项目中迭代实现；不包含 DSH 插件
 >
@@ -8,7 +10,7 @@
 
 逐 PR 的工作范围、依赖与验收结果见 [PR 实现计划](self-healing-agent-implementation-plan.md)。本文保留架构与能力阶段定义，实现计划记录实际交付拆分和验证状态。
 
-接手项目先读 [Agent 交接说明](agent-handoff.md)。本文架构图与后续阶段描述是目标设计，并非所有模块已实现：PR4 已实现只读采集、FaultContext 与 Outbox，但 Outbox 尚未由 Dispatcher 发送，Agent 网关仅有协议模型和测试替身，`DIAGNOSING` 仍是 PR5 待新增状态；旧 Chat 的 `MemorySaver` 与浏览器历史不等同于工单 Session 持久化。最新 Chat 改版见 [页面设计与验证](chat-ui.md)。
+接手项目先读 [Agent 交接说明](agent-handoff.md)。PR5 已交付独立 Agent 服务与 HTTP 交接，PR6 已交付受限写候选和静态策略；沙箱、真实 dry-run、审批与执行尚未交付。2026-10-24 确认的模式配置、阶段门控、Chat 工单会话入口与多轮草案协议见 [工单交互设计](work-order-interaction-design.md)，基础交互已在 PR6A 实现。历史摘要与浏览器本地列表不等同于完整可交互工单会话。
 
 ## 1. 目标与边界
 
@@ -89,17 +91,19 @@ POST /api/v1/root-cause-events
 
 首期的幂等键为 `(source, external_event_id)`：完全重复的投递返回既有事件和工单，不再新增审计事件。跨事件的关联（同一故障的后续告警）必须使用显式的 `correlation_key` 或人工操作；首期不根据 LLM 或文本相似度自动合并，避免错误合并事故。
 
-上下文 Worker 使用 `SELECT ... FOR UPDATE SKIP LOCKED` 和租约字段领取到期 `QUEUED` 工单。采集完成后，在同一事务中保存不可变上下文版本、转为 `CONTEXT_READY`、追加审计和分析提交意图，并释放上下文租约。Dispatcher 随后提交给独立 Agent 服务，Reconciler 定期查询并导入结果。分析、Chat 和等待审批均不占用上下文 Worker；后续审批、执行与验证由控制面对应阶段的任务驱动，不重新运行上下文采集。
+上下文 Worker 使用 `SELECT ... FOR UPDATE SKIP LOCKED` 和租约字段领取到期 `QUEUED` 工单。采集完成后，在同一事务中保存不可变上下文版本、转为 `CONTEXT_READY`、追加审计并释放上下文租约。目标设计中，自动模式同时保存可调度的分析提交意图；人工模式等待显式开始分析时才创建该意图。Dispatcher 提交获准任务给独立 Agent 服务，Reconciler 定期查询并导入结果。分析、Chat 和等待审批均不占用上下文 Worker；后续审批、执行与验证由控制面对应阶段的任务驱动，不重新运行上下文采集。
 
 ### 3.1 自动化等级
 
 | 模式 | 行为 |
 | --- | --- |
-| `manual_only` | 仅创建工单，人工触发后才开始处理。 |
+| `manual_only` | 每个业务阶段人工启动；开始分析后自动注入上下文并生成首版草案，后续讨论／新版生成留在同一 Session，人工选择版本提交校验。 |
 | `auto_triage` | 自动采集上下文、诊断并生成候选计划。 |
 | `auto_validate` | 自动完成本地校验、沙箱和 server-side dry-run。 |
 | `approval_required` | 验证通过后等待人工审批；生产默认。 |
 | `auto_execute_limited` | 仅非生产、已接入服务、低风险且明确允许的动作可执行。 |
+
+自动化等级是自动推进上限，当前控制权另用拟议 `control_mode` 表达；人工接管可暂停自动推进，不修改原上限。`auto_triage` 保持到草案停止；自动推进到校验的目标流程需 `auto_validate` 或 `approval_required`。模式由授权配置指定，不由模型判断；默认／来源配置、UI 入口、切换竞争和兼容规则见 [交互设计第 3 节](work-order-interaction-design.md#3-模式配置与人工接管)。当前仅接受前两种枚举，后续等级不会因文档修订自动开放。
 
 ### 3.2 状态机
 
@@ -236,9 +240,17 @@ app/
 - `GET /internal/v1/sessions/{id}` 提供有界消息与 Run 历史，控制面以 `/api/v1/work-orders/{id}/session` 代理，避免跨服务读表；UI 可从工单进入关联 Session，查看上下文摘要、消息、运行状态、诊断和命令草案，不展示模型内部思维链。Chat 已改为独立服务内的有界工具循环，使用与 PR4 相同的远程 MCP/Prometheus 准入规则（Secret 与越权 namespace 拒绝）；RAG 知识库接入仍待后续。经权限校验后可补充信息并显式发起新一轮分析；有后台 Run 时先等待或取消，不并发修改同一 Session。
 - 追问与重新分析不直接推进工单执行。新上下文或计划生成新版本；已审批计划保持不可变，发生变更时按审批规则重新校验。`DIAGNOSED` 工单已可通过显式重新分析操作进入 `CONTEXT_READY`：绑定选定或最新的不可变上下文，`analysis_generation` 加一并创建新 Run/Outbox，接收确认后进入 `DIAGNOSING`；旧结果保留为历史。其他业务阶段首期仅允许查看、追问说明。新一轮启动时原草案保留为历史并失去当前候选资格。首期重新采集只通过 `FAILED / ESCALATED` 的人工重试入口进行，其他阶段不提供隐式重新采集，不能由聊天消息放宽状态转换。
 
+### 5.2.1 自动／人工会话交互补充（2026-10-24，PR6A）
+
+Chat 页面必须从服务端列出工单 Session，工单详情可直达同一聊天窗口。自动分析无需用户先发消息，人工启动分析也自动生成首版草案；后续多轮讨论与明确要求生成新版分开处理。完整公开答复、上下文摘要／版本、工具摘要及候选卡片持久保存，终态只读，旧摘要不补造完整对话。
+
+人工模式采集后停在 `CONTEXT_READY`，点击开始分析才持久创建可调度 Outbox；自动模式仍在采集事务中保存交接意图。建立空 Session 与启动 Run 分离，通过内部幂等接口关联，不在 Worker 中运行模型。上述规则修订本文原先无条件“采集后立即交接”的目标描述，具体控制版本与事务边界见 [交互设计](work-order-interaction-design.md)。
+
+候选接收时的静态策略检查始终执行；后续沙箱／dry-run 是独立阶段。人工选择候选版本提交，自动路径在策略上限允许且候选选择唯一时提交，多项备选转人工选择。Session 消息或新草案不能改写已提交计划与审批绑定。
+
 ### 5.3 异步服务协议与结果交接
 
-以下是 PR2 固化、PR4/PR5 分阶段实现的版本化内部契约；PR5 已在独立 Agent 服务中注册这些路由并落地 Session/Run 持久化，控制面 Dispatcher/Reconciler 与结果导入仍未实现。UI 通过公开 Chat/Session 接口访问，后台工单接口仅允许控制面服务身份调用。
+以下是 PR2 固化、PR4/PR5 分阶段实现的版本化内部契约；PR5 已实现独立服务 Session/Run 持久化、Dispatcher/Reconciler 与结果导入。UI 通过公开 Chat/Session 接口访问，后台工单接口仅允许控制面服务身份调用。
 
 PR2 提供了 `app/agent_gateway/contracts.py` 的版本化请求/响应模型、规范化哈希和网关 Protocol。PR4 的 Outbox 直接保存该 `AnalysisRequest` 信封；PR5 的 Agent 服务持久接收后返回 `202`，使用独立的运行租约执行。控制面 `app/agent_gateway/dispatch.py` 的 Dispatcher 提交并驱动 `CONTEXT_READY → DIAGNOSING`，Reconciler 校验绑定后导入结果并驱动 `DIAGNOSING → DIAGNOSED`；当前引擎为 LangGraph 图；未配置凭据时使用 `recorded` 确定性模型（结果标记 `simulated`），配置后可切换到 OpenAI 兼容 provider。DeepSeek 不支持 `json_schema` 响应格式，因此 provider 使用 JSON 模式并在提示词中注入 schema，仍由严格 Pydantic 校验兜底。
 
@@ -252,7 +264,7 @@ PR2 提供了 `app/agent_gateway/contracts.py` 的版本化请求/响应模型�
 
 `run_id` 是幂等键，相同 ID 与相同规范化输入返回既有运行；相同 ID 但输入哈希不同返回冲突。服务端运行状态为 `QUEUED / RUNNING / SUCCEEDED / FAILED / CANCELED`，与工单业务状态分别保存。`SUCCEEDED` 仅表示诊断及草案已产出，不能表示故障已修复或授权执行。
 
-1. 上下文 Worker 在业务事务内保存 `FaultContext`、待提交的 `AgentAnalysisRequest`（Outbox）、工单状态和审计，再释放租约；不在事务中发 HTTP，也不在本地调用 Agent 图。
+1. 上下文 Worker 在业务事务内保存 `FaultContext`、工单状态和审计，再释放租约；自动模式同时保存待提交的 `AgentAnalysisRequest`（Outbox），人工模式在后续开始分析动作的事务内创建 Outbox。创建与领取都核对控制版本；不在事务中发 HTTP，也不在本地调用 Agent 图。
 2. Dispatcher 短期领取 Outbox，用预先持久化的 `run_id` 提交。HTTP 超时或确认丢失时先按 ID 查询，必要时以同一 ID、同一输入重发。Agent 仅在 Session 与任务都持久化后确认接收，不能使用无法恢复的内存后台任务冒充持久接收。
 3. 控制面确认已接收后将当前有效工单转为 `DIAGNOSING` 并保存 Session 绑定。若确认前崩溃，接管者通过同一 ID 对账，不重复创建 Session 或 Run；若已完成，可在同一事务补记接收并导入结果。
 4. Reconciler 通过定期查询获取状态与结果，每次查询使用短任务租约，查询间隔不持有上下文租约或长事务。首期以轮询为准，不依赖回调送达或浏览器 SSE 连接；未来回调仅作唤醒提示，仍按 ID 查询确认。
@@ -469,7 +481,7 @@ WorkOrder      1 ── n    AuditEvent
 
 首期每个新事件创建一张工单；同一 `(source, external_event_id)` 的重复投递只返回既有记录。后续版本可将带有相同显式 `correlation_key` 的多个 `RootCauseEvent` 关联到同一 `WorkOrder`，但不得以模型推断自动合并。
 
-`AgentAnalysisRequest` 由控制面持有，保存稳定 Run ID、输入绑定、提交/查询/取消调度状态和结果导入幂等标识；Agent 服务持有 `AgentSession`、`AgentMessage`、`AnalysisRun`、不可变输出与 Checkpoint。Session 关联使用服务标识，不依赖跨服务外键或共享数据库事务。Session 在首次分析接收时建立，所以尚未分析的工单可以没有 Session。以上模型在 PR4/PR5 增量落地，不能视为 PR1 已实现。
+`AgentAnalysisRequest` 由控制面持有，保存稳定 Run ID、输入绑定、提交/查询/取消调度状态和结果导入幂等标识；Agent 服务持有 `AgentSession`、`AgentMessage`、`AnalysisRun`、不可变输出与 Checkpoint。Session 关联使用服务标识，不依赖跨服务外键或共享数据库事务。当前实现的 Session 在首次分析接收时建立；PR6A 目标改为采集完成后通过独立幂等请求建立会话入口，分析 Run 的启动仍受阶段门控，详见第 5.2.1 节。以上模型在 PR4/PR5 增量落地，不能视为 PR1 已实现。
 
 `RemediationPlan` 至少包括：
 

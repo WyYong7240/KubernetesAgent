@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -153,7 +154,7 @@ async def chat_turn(
 
 
 async def load_session_view(
-    session: AsyncSession, session_id: UUID, *, message_limit: int = 50, run_limit: int = 20
+    session: AsyncSession, session_id: UUID, *, message_limit: int = 50, run_limit: int = 20, before_sequence: int | None = None
 ) -> tuple[AgentSession, list[AgentMessage], list[AnalysisRun]]:
     agent_session = await session.get(AgentSession, session_id)
     if agent_session is None:
@@ -162,7 +163,7 @@ async def load_session_view(
         (
             await session.scalars(
                 select(AgentMessage)
-                .where(AgentMessage.session_id == session_id)
+                .where(AgentMessage.session_id == session_id, AgentMessage.sequence < before_sequence if before_sequence is not None else True)
                 .order_by(AgentMessage.sequence.desc())
                 .limit(message_limit)
             )
@@ -240,17 +241,8 @@ async def submit_run(session: AsyncSession, request: AnalysisRequest) -> tuple[A
         assert agent_session is not None
         return existing, agent_session
 
-    agent_session = await session.scalar(
-        select(AgentSession).where(AgentSession.work_order_id == request.work_order_id)
-    )
-    if agent_session is None:
-        agent_session = AgentSession(
-            session_type=AgentSessionType.WORK_ORDER,
-            work_order_id=request.work_order_id,
-            title=f"工单 {str(request.work_order_id)[:8]}",
-        )
-        session.add(agent_session)
-        await session.flush()
+    agent_session = await ensure_work_order_session(session, request.work_order_id)
+    await session.refresh(agent_session, with_for_update=True)
 
     run = AnalysisRun(
         id=request.run_id,
@@ -266,7 +258,27 @@ async def submit_run(session: AsyncSession, request: AnalysisRequest) -> tuple[A
     )
     session.add(run)
     await session.flush()
+    target = request.context_snapshot.get("target") or {}
+    await _append_message(session, session_id=agent_session.id, run_id=run.id,
+        role=AgentMessageRole.SYSTEM,
+        content=f"上下文 v{request.context_version} · {request.context_hash}\n目标 {target.get('kind', '')}/{target.get('name', '')}；证据 {len(request.context_snapshot.get('evidence') or [])} 项。完整证据见工单上下文。")
+    latest = next((item.get("content") for item in reversed(request.supplementary_inputs)
+                   if item.get("role") == "user"), None)
+    await session.flush()
+    await _append_message(session, session_id=agent_session.id, run_id=run.id,
+        role=AgentMessageRole.USER, content=latest or "基于已采集上下文分析故障，并生成首版自愈草案。")
+    await session.flush()
     return run, agent_session
+
+
+async def ensure_work_order_session(session: AsyncSession, work_order_id: UUID) -> AgentSession:
+    agent_session = await session.scalar(select(AgentSession).where(AgentSession.work_order_id == work_order_id))
+    if agent_session is None:
+        agent_session = AgentSession(session_type=AgentSessionType.WORK_ORDER, work_order_id=work_order_id,
+                                     title=f"工单 {str(work_order_id)[:8]}")
+        session.add(agent_session)
+        await session.flush()
+    return agent_session
 
 
 async def get_run(session: AsyncSession, run_id: UUID, *, for_update: bool = False) -> AnalysisRun:
@@ -334,6 +346,7 @@ async def claim_next_run(
 async def _append_message(
     session: AsyncSession, *, session_id: UUID, run_id: UUID, role: AgentMessageRole, content: str
 ) -> None:
+    await session.scalar(select(AgentSession.id).where(AgentSession.id == session_id).with_for_update())
     sequence = (
         await session.scalar(
             select(func.coalesce(func.max(AgentMessage.sequence), 0)).where(AgentMessage.session_id == session_id)
@@ -341,7 +354,7 @@ async def _append_message(
     ) + 1
     session.add(
         AgentMessage(
-            session_id=session_id, run_id=run_id, role=role, content=content[:4000], sequence=sequence
+            session_id=session_id, run_id=run_id, role=role, content=content, sequence=sequence
         )
     )
 
@@ -389,7 +402,7 @@ async def complete_run(
         session_id=run.session_id,
         run_id=run.id,
         role=AgentMessageRole.ASSISTANT,
-        content=str((run.result.get("diagnosis") or {}).get("summary", "analysis completed")),
+        content=format_analysis_reply(run.result),
     )
     await session.flush()
     return True
@@ -430,3 +443,22 @@ async def recover_expired_runs(
             run.lease_owner = None
             run.lease_expires_at = None
     return len(runs)
+
+
+def format_analysis_reply(result: dict) -> str:
+    from app.context.redaction import redact_text
+    diagnosis = result.get("diagnosis") or {}
+    simulated = diagnosis.get("simulated", False)
+    parts = [f"模型：{diagnosis.get('model', diagnosis.get('engine', 'unknown'))} · "
+             + ("录制／模拟结果" if simulated else "真实模型结果"), str(diagnosis.get("summary", "analysis completed"))]
+    for hypothesis in diagnosis.get("hypotheses") or []:
+        parts.append(f"- {hypothesis.get('statement', '')}（置信度 {hypothesis.get('confidence', '')}）")
+    if diagnosis.get("missing_information"):
+        parts.append("待补充信息：\n" + "\n".join(str(v) for v in diagnosis["missing_information"]))
+    if diagnosis.get("observations"):
+        parts.append("观察结果：\n```json\n" + json.dumps(diagnosis["observations"], ensure_ascii=False, indent=2) + "\n```")
+    for index, candidate in enumerate(result.get("plan_candidates") or [], 1):
+        parts.append(f"### 自愈候选 {index}\n```json\n" + json.dumps(candidate, ensure_ascii=False, indent=2) + "\n```")
+    for draft in result.get("command_drafts") or []:
+        parts.append("```\n" + draft.get("display_command", "") + "\n```\n" + draft.get("rationale", ""))
+    return redact_text("\n\n".join(parts))

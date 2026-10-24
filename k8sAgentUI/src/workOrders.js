@@ -20,19 +20,23 @@ export const statuses = {
   ROLLED_BACK: ["已回滚", "neutral"],
 };
 export const modes = {
-  manual_only: "人工触发",
-  auto_triage: "自动研判",
+  manual_only: "人工逐阶段",
+  auto_triage: "自动至草案",
   auto_validate: "自动验证",
   approval_required: "审批后执行",
   auto_execute_limited: "有限自动执行",
 };
 export const actions = {
-  trigger: "触发处理",
+  trigger: "开始采集上下文",
+  analyze: "开始分析并生成草案",
+  "refresh-context": "重新采集上下文",
   retry: "重新处理",
   reanalyze: "重新分析",
   cancel: "取消工单",
 };
 export const auditLabels = {
+  "plan.validated": "计划策略校验",
+  "plan.ready": "修复计划就绪",
   "work_order.created": "创建工单",
   "root_cause_event.received": "接收根因事件",
   "work_order.status_changed": "更新工单状态",

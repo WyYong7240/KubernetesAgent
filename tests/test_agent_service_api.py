@@ -240,7 +240,8 @@ async def test_session_view_lists_messages_and_runs(agent):
     assert body["session_type"] == "work_order"
     assert body["work_order_id"] == str(request.work_order_id)
     assert [run["status"] for run in body["runs"]] == ["QUEUED"]
-    assert body["messages"] == []
+    assert [m["role"] for m in body["messages"]] == ["system", "user"]
+    assert "上下文 v1" in body["messages"][0]["content"]
 
     missing = await client.get(f"/internal/v1/sessions/{uuid4()}")
     assert missing.status_code == 404

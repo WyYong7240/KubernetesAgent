@@ -1,10 +1,12 @@
 # Kubernetes 运维智能体 (K8s-Ops-Agent)
 
+PR6A 工单交互更新：Chat 页面新增“工单会话”；人工逐阶段启动、模式与接管、默认／来源配置及新版草案生成见 [交付说明](docs/pr6a-acceptance.md)。升级迁移后须重启后端进程。
+
 这是一个基于 **LangGraph** 和 **MCP (Model Context Protocol)** 构建的高级 Kubernetes 运维智能体。它能够通过自然语言与用户交互，自动执行集群诊断、日志查询、资源管理等任务，并结合 RAG 知识库提供专业的排错建议。
 
 ## 项目状态与交接入口
 
-截至 2026-10-21，工单系统已完成 PR1–PR4：事件接收、状态机、Worker 租约、工单工作台，以及真实只读上下文采集（MCP + Prometheus）与交接 Outbox；PR5 进行中（独立 Agent 服务、Session/Run 持久化、内部协议、Dispatcher/Reconciler、`DIAGNOSING` 与结果导入已交付，诊断仍为 mock 引擎）；PR6–PR12 待实施。下文原 Agent 功能介绍描述旧 Chat Demo，不代表工单自愈闭环已完成。
+截至 2026-10-23，PR1–PR5 的事件、采集、独立 Agent 真实模型分析与 Chat 闭环已完成（RAG 延期）；PR6 已实现包含 Deployment 扩容/滚动重启候选的版本化计划、控制面独立策略校验及工作台展示。静态通过的变更候选可到 `PLAN_READY`，尚未连接沙箱、dry-run、审批或写执行。详见 [PR6 交付与验收](docs/pr6-acceptance.md)。下文旧 Agent 功能介绍描述早期 Chat Demo。
 
 - 接手开发先读：[Agent 交接说明](docs/agent-handoff.md)，包含架构边界、代码入口、提交基线、验证记录和 PR5 前置条件。
 - 总体设计：[自愈 Agent 设计](docs/self-healing-agent-design.md)。
@@ -85,7 +87,7 @@ python k8sAgent.py
 
 ## 工单控制面（进行中）
 
-当前控制面已完成 PR1–PR4：持久化事件接收、工单状态机、Worker 租约、工单工作台，以及真实只读上下文采集与交接 Outbox；Agent 工单分析与诊断草案尚待 PR5。控制面没有 Kubernetes 写能力，也不会执行任何命令。旧聊天 Demo 仍以 `python k8sAgent.py` 启动，新控制面以独立 ASGI 入口运行：
+当前控制面支持事件、上下文采集、独立 Agent 分析及 PR6 修复计划校验。控制面尚无 Kubernetes 写执行通道。旧聊天 Demo 以 `python k8sAgent.py` 启动，工作台默认使用独立 Agent 服务的新 Chat；控制面以独立 ASGI 入口运行：
 
 ```bash
 # 1. 安装控制面依赖（首次）
@@ -121,7 +123,7 @@ Invoke-RestMethod -Method Post -Uri "$baseUrl/api/v1/root-cause-events" `
 Invoke-RestMethod -Uri "$baseUrl/api/v1/work-orders/$($receipt.work_order_id)"
 ```
 
-`/healthz` 仅检查 API 进程，真实数据库连通性应通过工单查询或事件写入验证。配置 `CONTEXT_*` 后，`python -m app.worker` 会领取真实工单并执行只读采集，工单进入 `CONTEXT_READY` 并留下待 PR5 提交的 Outbox 记录；未配置时仍保留在 `QUEUED` 并报告未配置。PR5 通过 HTTP 把上下文交给独立 KubernetesAgent 服务的工单 Session 分析。为了重复测试新建路径，可以修改样例中的 `external_event_id`。
+`/healthz` 仅检查 API 进程，真实数据库连通性应通过工单查询或事件写入验证。配置 `CONTEXT_*` 后，`python -m app.worker` 会领取真实工单并执行只读采集，工单进入 `CONTEXT_READY` 并留下由 Dispatcher 提交的 Outbox 记录；未配置时仍保留在 `QUEUED` 并报告未配置。PR5 通过 HTTP 把上下文交给独立 KubernetesAgent 服务的工单 Session 分析。为了重复测试新建路径，可以修改样例中的 `external_event_id`。
 
 运行默认测试使用 `python -m pytest -q`。真实 PostgreSQL 集成测试需要显式提供测试连接；测试会创建并清理独立的 `pr1_test_<随机ID>`、`pr2_test_<随机ID>` 或 `pr4_test_<随机ID>` schema，通过 Alembic 建表，不修改现有工单：
 
@@ -152,7 +154,7 @@ $env:AGENT_SERVICE_MODEL = 'recorded'   # 不调用模型；真实模型改为 o
 python -m app.agent_service.runner
 ```
 
-- 图结构为 `evidence → diagnose → plan → finalize`，模型只能填写严格 schema；任何非只读 kubectl 草案都会在落库前被拒绝。结构化输出失败只修复一次（`model_output_invalid`），超时记 `model_timeout`，引用不存在证据记 `invalid_evidence`；结果记录 `model` 与 `prompt_version`。
+- 图结构为 `evidence → diagnose → plan → finalize`，模型只能填写严格 schema；旧版 `drafts` 仍只接受只读语法；PR6 `candidates` 可包含受控 Deployment 扩容和滚动重启，由控制面独立校验并保存接受/拒绝记录。结构化输出失败只修复一次（`model_output_invalid`），超时记 `model_timeout`，引用不存在证据记 `invalid_evidence`；结果记录 `model` 与 `prompt_version`。
 - Checkpointer 使用 `langgraph-checkpoint-postgres`（psycopg），默认由 `DATABASE_URL` 推导出 `postgresql://` DSN，首次运行自动创建 `checkpoint*` 表；Windows 下 Runner 会自动切换到 `SelectorEventLoop`（psycopg async 不支持 Proactor）。
 - 兼容旧 Chat 的 `POST /api/chat`（`{message, thread_id} → {reply}`）：chat Session 按 `thread_id` 唯一、消息持久化且历史有界；未配置模型时返回 `503`。**工作台已默认切换到该服务（38900）**。
 - `recorded` 模型是确定性替身：结果标记 `simulated`、不产生命令草案，只能验证链路；配置 `AGENT_MODEL_NAME` / `AGENT_MODEL_BASE_URL` / `AGENT_MODEL_API_KEY`（或 `DEEPSEEK_*`）后设 `AGENT_SERVICE_MODEL=openai` 走真实模型。已用 DeepSeek `deepseek-flash` 验证：单次诊断约 11 秒、生成只读草案，工单真实端到端约 21 秒到达 `DIAGNOSED`。DeepSeek 不支持 `json_schema`，实现使用 JSON 模式并在提示词中注入 schema；模型客户端显式构造 httpx，规避本机 `NO_PROXY` 中 `[::1]` 造成的解析失败。

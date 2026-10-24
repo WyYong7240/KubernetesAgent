@@ -45,7 +45,7 @@ class AnalysisRequest(ContractModel):
     """
 
     schema_version: Literal["1.0"] = "1.0"
-    task_type: Literal["diagnose_and_plan"] = "diagnose_and_plan"
+    task_type: Literal["diagnose_and_plan", "discussion"] = "diagnose_and_plan"
     work_order_id: UUID
     run_id: UUID
     attempt_count: int = Field(ge=0)
@@ -96,11 +96,12 @@ class AnalysisReceipt(ContractModel):
 
 
 class AnalysisResult(ContractModel):
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["1.0", "2.0"] = "1.0"
     output_version: int = Field(ge=1)
     diagnosis: dict[str, Any]
     command_drafts: list[dict[str, Any]]
     evidence_refs: list[str] = Field(default_factory=list)
+    plan_candidates: list[dict[str, Any]] = Field(default_factory=list, max_length=5)
 
 
 class AnalysisSnapshot(AnalysisReceipt):

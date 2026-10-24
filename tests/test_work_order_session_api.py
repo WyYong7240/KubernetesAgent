@@ -139,6 +139,7 @@ async def seed(sessions, *, bind: bool = True):
                 )
             )
         await session.commit()
+    PAYLOAD["work_order_id"] = str(order.id)
     return order.id
 
 
@@ -173,4 +174,12 @@ async def test_session_endpoint_reports_agent_outage(api):
 async def test_session_endpoint_unknown_work_order(api):
     client, _ = api
     response = await client.get(f"/api/v1/work-orders/{uuid4()}/session")
+    assert response.status_code == 404
+
+
+async def test_session_endpoint_rejects_cross_order_binding(api):
+    client, sessions = api
+    order_id = await seed(sessions)
+    PAYLOAD["work_order_id"] = str(uuid4())
+    response = await client.get(f"/api/v1/work-orders/{order_id}/session")
     assert response.status_code == 404

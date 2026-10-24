@@ -1,4 +1,6 @@
 <script setup>
+import WorkflowControls from "./WorkflowControls.vue";
+import WorkflowSettings from "./WorkflowSettings.vue";
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
 import AppIcon from "./AppIcon.vue";
 import { controlRequest } from "../api";
@@ -277,7 +279,7 @@ async function submitAction() {
         "Content-Type": "application/json",
         "X-Actor-Id": actor.value.trim(),
       },
-      body: JSON.stringify({ reason: reason.value.trim() }),
+      body: JSON.stringify(pending.action === "analyze" ? {request_id:crypto.randomUUID(), message:"基于已采集上下文分析故障，并生成首版自愈草案。",kind:"plan"} : { reason: reason.value.trim() }),
     });
     localStorage.setItem("k8s_work_order_actor", actor.value.trim());
     notice.value = `${actions[pending.action]}已提交，处理记录已更新。`;
@@ -381,6 +383,7 @@ onUnmounted(() => {
 
 <template>
   <main class="workbench" :class="{ 'has-selection': selectedId }">
+    <WorkflowSettings />
     <header class="page-heading">
       <div>
         <div class="eyebrow">INCIDENT MANAGEMENT</div>
@@ -420,7 +423,7 @@ onUnmounted(() => {
         ><i class="cap-dot ready"></i>独立 Agent 诊断<span class="cap-value"
           >已接入 · 模拟</span
         ></span
-      ><span class="cap-info">支持工单管理、只读采集与模拟诊断闭环</span>
+      ><span class="cap-info">支持上下文采集、模型诊断与受控修复计划</span>
     </div>
 
     <div
@@ -658,6 +661,8 @@ onUnmounted(() => {
               >
             </div>
           </div>
+          <WorkflowControls :order="detail" @changed="refresh(true)" />
+          <a v-if="context" :href="`#/chat/work-orders/${detail.id}`" class="conversation-link">进入工单处理会话 ↗</a>
           <div class="detail-tabs" role="tablist" aria-label="工单详情分类">
             <button
               v-for="entry in [
@@ -899,7 +904,7 @@ onUnmounted(() => {
                 <div class="tab-description">
                   <h3>诊断与草案</h3>
                   <p>
-                    来自独立 Agent 服务；Run 成功不代表故障已修复，草案也未通过执行策略。
+                    来自独立 Agent 服务；Run 成功表示分析完成；候选的静态策略结果见下方计划记录。
                   </p>
                 </div>
                 <div class="context-summary">
@@ -992,7 +997,7 @@ onUnmounted(() => {
                   v-if="!diagnosis.command_drafts?.length"
                   class="context-note"
                 >
-                  本次结果没有命令草案（mock 引擎不生成草案；真实诊断接入后才会出现）。
+                  本次结果没有旧版只读草案；版本化候选及策略结果见下方。
                 </p>
                 <table v-else class="evidence-table">
                   <thead>
@@ -1019,6 +1024,25 @@ onUnmounted(() => {
                   <summary>原始诊断 JSON</summary>
                   <pre>{{ JSON.stringify(diagnosis, null, 2) }}</pre>
                 </details>
+                <h3 class="section-heading">策略计划<span>COMMAND PLANS</span></h3>
+                <p class="context-note">候选为独立备选方案。静态通过后仍需沙箱、dry-run 和审批，当前未开放执行。</p>
+                <p v-if="!detail.command_plans?.length" class="context-note">尚无版本化计划；历史 PR5 结果仅有只读草案。</p>
+                <article v-for="plan in [...(detail.command_plans || [])].reverse()" :key="plan.id" class="context-summary">
+                  <div class="context-summary-head">
+                    <strong>计划 v{{ plan.version }} · {{ plan.intent === 'change' ? '变更候选' : '查询候选' }}</strong>
+                    <span class="context-badge" :class="{ partial: !plan.accepted }">{{ plan.accepted ? '静态通过' : '策略拒绝' }}</span>
+                    <span class="context-meta">{{ plan.current ? '当前分析' : '历史版本' }} · {{ plan.payload.risk_level }}</span>
+                  </div>
+                  <pre>{{ plan.payload.candidate?.display_command }}</pre>
+                  <p>{{ plan.payload.candidate?.rationale }}</p>
+                  <p v-if="plan.payload.reasons?.length" class="context-missing">拒绝原因：{{ plan.payload.reasons.join('、') }}</p>
+                  <p v-if="plan.payload.candidate?.expected_change">预期差异：{{ plan.payload.candidate.expected_change }}</p>
+                  <p v-if="plan.payload.candidate?.failure_action">失败处置：{{ plan.payload.candidate.failure_action === 'restore_replicas' ? '按快照恢复副本数（后续受控补偿）' : '重启不可逆，升级人工' }}</p>
+                  <details class="context-detail">
+                    <summary>前置条件、验证规则及计划绑定</summary>
+                    <pre>{{ JSON.stringify({ hash: plan.plan_hash, ...plan.payload }, null, 2) }}</pre>
+                  </details>
+                </article>
                 <h3 class="section-heading">
                   会话历史<span>SESSION</span>
                 </h3>

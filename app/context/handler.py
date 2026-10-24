@@ -95,7 +95,7 @@ class ReadyContext:
                 AgentAnalysisRequest.analysis_generation == generation,
             )
         )
-        if pending is None:
+        if pending is None and order.automation_mode.value != "manual_only" and order.control_mode == "automatic":
             snapshot = {**self.outcome.payload, "evidence": self.outcome.evidence}
             request = AnalysisRequest(
                 work_order_id=order.id,

@@ -7,6 +7,7 @@ import shlex
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.agent_service.errors import DraftRejected
+from app.policy.schemas import CommandPlanDraft
 
 
 class Hypothesis(BaseModel):
@@ -55,6 +56,7 @@ class PlanOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     drafts: list[CommandDraft] = Field(default_factory=list, max_length=5)
+    candidates: list[CommandPlanDraft] = Field(default_factory=list, max_length=5)
 
 
 READ_ONLY_SUBCOMMANDS = frozenset({"get", "describe", "logs", "top", "rollout"})

@@ -21,6 +21,7 @@ from app.agent_gateway.contracts import (
     AnalysisSnapshot,
     AnalysisState,
     AnalysisRunNotFoundError,
+    RunBinding,
 )
 from app.core.config import PROJECT_ROOT
 from app.db.models import AgentAnalysisRequest, FaultContext, WorkOrder
@@ -139,8 +140,11 @@ class AnalysisDispatcher:
         async with self.sessions.begin() as session:
             now = await self._now(session)
             row = await session.scalar(
-                select(AgentAnalysisRequest)
+                select(AgentAnalysisRequest).join(WorkOrder, WorkOrder.id == AgentAnalysisRequest.work_order_id)
                 .where(
+                    (True if status is not AnalysisRequestStatus.PENDING else or_(
+                        AgentAnalysisRequest.human_requested.is_(True),
+                        WorkOrder.control_mode == "automatic")),
                     AgentAnalysisRequest.status == status,
                     or_(
                         AgentAnalysisRequest.next_attempt_at.is_(None),
@@ -196,7 +200,7 @@ class AnalysisDispatcher:
         return (
             order.analysis_generation == claim.analysis_generation
             and latest_version == claim.context_version
-            and order.status is WorkOrderStatus.CONTEXT_READY
+            and (order.status in {WorkOrderStatus.DIAGNOSED, WorkOrderStatus.PLAN_READY} if claim.input_payload.get("task_type") == "discussion" else order.status is WorkOrderStatus.CONTEXT_READY)
         )
 
     async def _finalize_submitted(self, claim: OutboxClaim, session_id: str) -> bool:
@@ -236,6 +240,9 @@ class AnalysisDispatcher:
             row.next_attempt_at = now + timedelta(seconds=self.settings.reconcile_interval_seconds)
             row.lease_owner = None
             row.lease_expires_at = None
+            order.agent_session_id = session_id
+            if claim.input_payload.get("task_type") == "discussion":
+                return True
             service(session)._transition_in_transaction(
                 order,
                 WorkOrderStatus.DIAGNOSING,
@@ -290,6 +297,8 @@ class AnalysisDispatcher:
         try:
             request = AnalysisRequest.model_validate(claim.input_payload)
             receipt = await self.gateway.submit(request)
+            if receipt.binding != RunBinding.from_request(request):
+                raise GatewayRejected("binding_mismatch")
         except AnalysisConflictError:
             await self._fail_submission(claim, "run_input_conflict", retryable=False)
             return True
@@ -370,6 +379,8 @@ class AnalysisDispatcher:
         binding = snapshot.binding
         binding_ok = (
             binding.run_id == claim.run_id
+            and binding.work_order_id == claim.work_order_id
+            and binding.attempt_count == claim.attempt_count
             and binding.input_hash == claim.input_hash
             and binding.context_hash == claim.context_hash
             and binding.analysis_generation == claim.analysis_generation
@@ -393,9 +404,10 @@ class AnalysisDispatcher:
                 return True
             row.lease_owner = None
             row.lease_expires_at = None
+            binding_ok = binding_ok and str(snapshot.session_id) == row.agent_session_id
             stale = (
                 order.analysis_generation != claim.analysis_generation
-                or order.status not in {WorkOrderStatus.DIAGNOSING, WorkOrderStatus.CANCELED}
+                or (order.status not in {WorkOrderStatus.DIAGNOSED, WorkOrderStatus.PLAN_READY} if claim.input_payload.get("task_type") == "discussion" else order.status is not WorkOrderStatus.DIAGNOSING)
             )
             if stale or not binding_ok:
                 row.status = AnalysisRequestStatus.FAILED
@@ -414,6 +426,19 @@ class AnalysisDispatcher:
                         details={"run_id": str(claim.run_id), "error_code": "binding_mismatch"},
                     )
                     order.last_error_code = "binding_mismatch"
+                return True
+            if claim.input_payload.get("task_type") == "discussion":
+                # A discussion turn never invalidates the current candidate generation
+                # or changes the work order's business status.
+                row.status = (AnalysisRequestStatus.CONFIRMED if snapshot.state is AnalysisState.SUCCEEDED else AnalysisRequestStatus.FAILED)
+                row.result = snapshot.result.model_dump(mode="json") if snapshot.result else None
+                row.result_version = snapshot.result.output_version if snapshot.result else None
+                row.imported_at = now
+                row.last_error_code = snapshot.error_code
+                from app.audit.service import append_audit_event
+                append_audit_event(session, work_order_id=order.id, event_type=AuditEventType.ANALYSIS_COMPLETED,
+                                   actor_type="dispatcher", actor_id=self.owner,
+                                   details={"run_id": str(claim.run_id), "task_type": "discussion", "state": snapshot.state.value})
                 return True
             if snapshot.state is AnalysisState.SUCCEEDED:
                 assert snapshot.result is not None
@@ -435,6 +460,8 @@ class AnalysisDispatcher:
                         "evidence_refs": len(snapshot.result.evidence_refs),
                     },
                 )
+                from app.policy.service import import_plans
+                await import_plans(session, order, row, snapshot.result, now=now, actor_id=self.owner)
                 return True
             if snapshot.state is AnalysisState.FAILED:
                 code = snapshot.error_code or "analysis_failed"

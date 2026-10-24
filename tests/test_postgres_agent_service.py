@@ -111,7 +111,7 @@ async def test_runner_completes_queued_run_and_persists_result(database):
 
     async with database[0]() as session:
         messages = list((await session.scalars(select(AgentMessage))).all())
-    assert len(messages) == 1
+    assert len(messages) == 3
     assert messages[0].session_id == agent_session.id
     assert messages[0].run_id == run.id
     assert messages[0].sequence == 1
@@ -312,8 +312,8 @@ async def test_completed_run_appears_in_session_view(database):
     async with database[0]() as session:
         stored_session, messages, runs = await load_session_view(session, agent_session.id)
     assert stored_session.id == agent_session.id
-    assert len(messages) == 1
-    assert messages[0].role.value == "assistant"
+    assert len(messages) == 3
+    assert [m.role.value for m in messages] == ["system", "user", "assistant"]
     assert messages[0].run_id == run.id
     assert len(runs) == 1
     assert runs[0].status is AnalysisRunStatus.SUCCEEDED

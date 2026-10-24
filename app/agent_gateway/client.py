@@ -98,6 +98,13 @@ class HttpAgentGateway:
         response = await self._request("POST", CANCEL_PATH.format(run_id=run_id))
         return AnalysisSnapshot.model_validate(self._json(response))
 
-    async def session_view(self, session_id: UUID) -> dict[str, Any]:
-        response = await self._request("GET", SESSION_PATH.format(session_id=session_id))
+    async def session_view(self, session_id: UUID, *, before_sequence: int | None = None) -> dict[str, Any]:
+        path = SESSION_PATH.format(session_id=session_id)
+        if before_sequence is not None:
+            path += f"?before_sequence={before_sequence}"
+        response = await self._request("GET", path)
+        return self._json(response)
+
+    async def ensure_session(self, work_order_id: UUID) -> dict[str, Any]:
+        response = await self._request("POST", "/internal/v1/work-order-sessions/ensure", {"work_order_id": str(work_order_id)})
         return self._json(response)
