@@ -50,7 +50,8 @@ const order = { id, status: 'PLAN_READY', automation_mode: 'auto_triage', priori
     page.on('pageerror', error => errors.push(String(error)));
     await page.route('**/api/**', async route => {
       const url = route.request().url();
-      const response = url.includes('/search') ? { items: [order], total: 1, page: 1, page_size: 12 }
+      const response = url.endsWith('/auth/me') ? {user_id:'ui-test',roles:['viewer','operator','admin'],mode:'development',csrf_token:''}
+        : url.includes('/search') ? { items: [order], total: 1, page: 1, page_size: 12 }
         : url.endsWith('/session') ? { messages: [], runs: [], command_plans: order.command_plans } : order;
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(response) });
     });

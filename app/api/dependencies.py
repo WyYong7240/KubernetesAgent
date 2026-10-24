@@ -14,6 +14,10 @@ async def verify_dagger_signature(
 ) -> None:
     """Verify an optional development or mandatory production DAGGER HMAC signature."""
     settings: Settings = request.app.state.settings
+    config = request.app.state.security
+    if config.mode != "development":
+        from app.security.ingress import verify_ingress
+        return await verify_ingress(request, config)
     secret = settings.dagger_webhook_secret
     if not secret:
         if settings.requires_dagger_signature:

@@ -1,4 +1,5 @@
 <script setup>
+import { auth, can } from "../auth";
 import WorkflowControls from "./WorkflowControls.vue";
 import WorkflowSettings from "./WorkflowSettings.vue";
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
@@ -45,9 +46,7 @@ const sessionError = ref("");
 const noticeError = ref(false);
 const modal = ref(null);
 const reason = ref("");
-const actor = ref(
-  localStorage.getItem("k8s_work_order_actor") || "local-developer",
-);
+const actor = computed(() => auth.user?.user_id || "");
 const submitting = ref(false);
 const actionError = ref("");
 const actionUncertain = ref(false);
@@ -277,11 +276,9 @@ async function submitAction() {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-Actor-Id": actor.value.trim(),
       },
       body: JSON.stringify(pending.action === "analyze" ? {request_id:crypto.randomUUID(), message:"基于已采集上下文分析故障，并生成首版自愈草案。",kind:"plan"} : { reason: reason.value.trim() }),
     });
-    localStorage.setItem("k8s_work_order_actor", actor.value.trim());
     notice.value = `${actions[pending.action]}已提交，处理记录已更新。`;
     noticeError.value = false;
     submitting.value = false;
@@ -383,7 +380,7 @@ onUnmounted(() => {
 
 <template>
   <main class="workbench" :class="{ 'has-selection': selectedId }">
-    <WorkflowSettings />
+    <WorkflowSettings v-if="can('admin')" />
     <header class="page-heading">
       <div>
         <div class="eyebrow">INCIDENT MANAGEMENT</div>
@@ -1431,10 +1428,10 @@ onUnmounted(() => {
           placeholder="说明此次操作的判断依据…"
           :disabled="submitting"
         ></textarea
-        ><label for="operation-actor">开发操作者</label
+        ><label for="operation-actor">当前登录账号</label
         ><input
           id="operation-actor"
-          v-model="actor"
+          :value="actor" readonly
           required
           maxlength="128"
           :disabled="submitting"
@@ -1443,7 +1440,7 @@ onUnmounted(() => {
           <AppIcon
             name="shield"
             :size="13"
-          />仅作本地审计标识，尚未接入正式身份认证。
+          />操作将以当前登录账号写入审计记录。
         </p>
         <div v-if="actionError" class="inline-error" role="alert">
           {{ actionError }}

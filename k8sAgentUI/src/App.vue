@@ -3,6 +3,10 @@ import { ref, onMounted, onUnmounted } from "vue";
 import AgentWorkspace from "./components/AgentWorkspace.vue";
 import WorkOrders from "./components/WorkOrders.vue";
 import AppIcon from "./components/AppIcon.vue";
+import LoginPanel from './components/LoginPanel.vue';
+import { auth, refreshIdentity, logout } from './auth';
+const logoutError = ref('');
+async function signOut() { try { await logout(); } catch(e) { logoutError.value = e.message; } }
 
 const view = ref(location.hash.startsWith("#/chat") ? "chat" : "orders");
 const orderHash = ref(
@@ -12,6 +16,7 @@ function syncView() {
   view.value = location.hash.startsWith("#/chat") ? "chat" : "orders";
 }
 onMounted(() => {
+  refreshIdentity();
   window.addEventListener("hashchange", syncView);
   window.addEventListener("popstate", syncView);
 });
@@ -22,7 +27,8 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="console-shell">
+  <LoginPanel v-if="!auth.user" />
+  <div v-else class="console-shell" :key="auth.user.user_id">
     <aside class="console-nav no-print">
       <a class="brand" href="#/orders" aria-label="K8s Copilot 首页">
         <span class="brand-mark"><AppIcon name="cluster" :size="25" /></span>
@@ -54,8 +60,8 @@ onUnmounted(() => {
           <p>追踪每一次故障，<br />让每一步处理有迹可循。</p>
         </div>
         <div class="environment">
-          <span class="env-dot"></span>本地开发环境<span class="env-tag"
-            >DEV</span
+          <span class="env-dot"></span>{{auth.user.mode === 'development' ? '本地开发身份' : '本地账号'}}<span class="env-tag"
+            >{{auth.user.mode === 'development' ? 'DEV' : 'LOCAL'}}</span
           >
         </div>
       </div>
@@ -68,9 +74,10 @@ onUnmounted(() => {
             view === "orders" ? "故障工单" : "Agent 对话"
           }}</strong>
         </div>
-        <span class="topbar-label"
-          ><AppIcon name="shield" :size="14" />开发工作台</span
-        >
+        <span class="topbar-label"><AppIcon name="shield" :size="14" />{{ auth.user.user_id }}
+          <button v-if="auth.user.mode !== 'development'" @click="signOut">退出登录</button>
+          <span v-if="logoutError" role="alert">{{logoutError}}</span>
+        </span>
       </header>
       <WorkOrders
         v-show="view === 'orders'"
@@ -83,6 +90,7 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.topbar-label button {border:1px solid #d6e3db;background:#f4f8f6;color:#29644c;border-radius:6px;padding:6px 10px;font:inherit;cursor:pointer;}
 .console-shell {
   display: flex;
   height: 100dvh;

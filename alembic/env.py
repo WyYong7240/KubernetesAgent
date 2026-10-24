@@ -10,13 +10,18 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app.db.base import Base
 from app.db import models  # noqa: F401 - register metadata
+from app.security import models as security_models  # noqa: F401
 from app.core.config import Settings
 
 config = context.config
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
-database_url = Settings.from_environment().database_url
+import os
+from dotenv import dotenv_values
+from app.core.config import PROJECT_ROOT
+values = {**dotenv_values(PROJECT_ROOT / ".env"), **os.environ}
+database_url = values.get("MIGRATION_DATABASE_URL") or Settings.from_environment().database_url
 if database_url:
     config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
 

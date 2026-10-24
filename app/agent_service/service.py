@@ -87,6 +87,7 @@ async def chat_turn(
     thread_id: str,
     message: str,
     history_limit: int = 20,
+    owner_id: str | None = None,
 ) -> tuple[str, AgentSession]:
     """One chat turn, serialized per thread by locking the Session row.
 
@@ -98,6 +99,7 @@ async def chat_turn(
         .where(
             AgentSession.session_type == AgentSessionType.CHAT,
             AgentSession.external_thread_id == thread_id,
+            AgentSession.owner_id == owner_id,
         )
         .with_for_update()
     )
@@ -105,6 +107,7 @@ async def chat_turn(
         agent_session = AgentSession(
             session_type=AgentSessionType.CHAT,
             external_thread_id=thread_id,
+            owner_id=owner_id,
             title=f"Chat {thread_id[:24]}",
         )
         session.add(agent_session)
@@ -241,7 +244,8 @@ async def submit_run(session: AsyncSession, request: AnalysisRequest) -> tuple[A
         assert agent_session is not None
         return existing, agent_session
 
-    agent_session = await ensure_work_order_session(session, request.work_order_id)
+    agent_session = await ensure_work_order_session(session, request.work_order_id,
+        authorized_scope=request.authorized_scope.model_dump(mode="json"))
     await session.refresh(agent_session, with_for_update=True)
 
     run = AnalysisRun(
@@ -271,13 +275,19 @@ async def submit_run(session: AsyncSession, request: AnalysisRequest) -> tuple[A
     return run, agent_session
 
 
-async def ensure_work_order_session(session: AsyncSession, work_order_id: UUID) -> AgentSession:
-    agent_session = await session.scalar(select(AgentSession).where(AgentSession.work_order_id == work_order_id))
+async def ensure_work_order_session(session: AsyncSession, work_order_id: UUID, *, authorized_scope: dict | None = None) -> AgentSession:
+    agent_session = await session.scalar(select(AgentSession).where(AgentSession.work_order_id == work_order_id).with_for_update())
     if agent_session is None:
         agent_session = AgentSession(session_type=AgentSessionType.WORK_ORDER, work_order_id=work_order_id,
+                                     authorized_scope=authorized_scope,
                                      title=f"工单 {str(work_order_id)[:8]}")
         session.add(agent_session)
         await session.flush()
+    elif authorized_scope:
+        old = agent_session.authorized_scope
+        if old and any(old.get(key) != authorized_scope.get(key) for key in ("cluster", "namespace")):
+            raise AnalysisConflictError("Session scope cannot be changed")
+        agent_session.authorized_scope = authorized_scope
     return agent_session
 
 

@@ -8,18 +8,32 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.work_orders import router as work_orders_router
 from app.core.config import Settings
 from app.db.session import create_session_factory
+from app.security.config import SecuritySettings
+from app.security.middleware import SecurityMiddleware
+from app.security.auth import router as auth_router
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, *, security: SecuritySettings | None = None) -> FastAPI:
     runtime_settings = settings or Settings.from_environment()
+    security = security or SecuritySettings.from_environment()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        security.validate()
+        if security.mode == "local" and not runtime_settings.database_url:
+            raise ValueError("DATABASE_URL is required for authenticated deployment")
         app.state.settings = runtime_settings
         app.state.engine = None
         app.state.session_factory = None
         if runtime_settings.database_url:
             engine, session_factory = create_session_factory(runtime_settings.database_url)
+            if security.mode == "local":
+                from app.security.database import validate_runtime_database
+                try:
+                    await validate_runtime_database(engine)
+                except Exception:
+                    await engine.dispose()
+                    raise
             app.state.engine = engine
             app.state.session_factory = session_factory
         yield
@@ -32,14 +46,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.include_router(work_orders_router)
+    app.state.security = security
+    app.include_router(auth_router)
     from app.api.interaction import router as interaction_router
     app.include_router(interaction_router)
+    app.add_middleware(SecurityMiddleware, config=security)
     if runtime_settings.cors_origins:
         app.add_middleware(
             CORSMiddleware,
             allow_origins=list(runtime_settings.cors_origins),
             allow_methods=["GET", "POST"],
-            allow_headers=["Content-Type", "X-Actor-Id"],
+            allow_credentials=True,
+            allow_headers=["Content-Type", "X-CSRF-Token"],
         )
 
     @app.get("/healthz", tags=["system"])

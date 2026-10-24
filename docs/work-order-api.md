@@ -1,14 +1,24 @@
 # PR3 工单工作台 API
 
+2026-10-24 PR7 更新：已实现本地单账号登录、角色及 cluster/namespace 范围授权、DAGGER 防重放、个人会话归属和审计保护。当前迁移 head 为 `20261024_0010`；部署步骤、验证及尚待启用事项见 [PR7 交付记录](pr7-acceptance.md)。PR8–PR12 待实施，RAG 继续延期。下文早期交付记录保留为历史事实。
+
 2026-10-24 实现更新：PR6A 已新增阶段门控、模式配置、工单 Chat 会话与多轮草案交互；实际交付范围和验收状态见 [PR6A 交付记录](pr6a-acceptance.md)。后续章节包含历史交付记录和目标设计，当前实现以交付记录为准；沙箱／dry-run、审批和执行仍未开放。
 
 ## 2026-10-24 PR6A 交付与后续范围
 
-PR6A 已按 [工单自动／人工处理与会话交互设计](work-order-interaction-design.md) 交付模式配置、人工接管、阶段启动与可交互会话。自动工单的分析与草案记录可从 Chat 的工单会话目录访问；人工逐阶段启动，开始分析后自动注入上下文并给首版草案，同 Session 可多轮讨论或生成新版。当前自动上限到草案，提交候选校验的 UI 入口禁用、API 返回 501；PR8 接入校验后，人工选择版本并显式提交，自动模式按配置推进。下一步 PR7 完成可信身份、权限与审计约束；后续校验、审批与执行依赖 PR8–PR11。
+PR6A 已按 [工单自动／人工处理与会话交互设计](work-order-interaction-design.md) 交付模式配置、人工接管、阶段启动与可交互会话。自动工单的分析与草案记录可从 Chat 的工单会话目录访问；人工逐阶段启动，开始分析后自动注入上下文并给首版草案，同 Session 可多轮讨论或生成新版。当前自动上限到草案，提交候选校验的 UI 入口禁用、API 返回 501；PR8 接入校验后，人工选择版本并显式提交，自动模式按配置推进。PR7 已补齐可信身份、权限与审计约束；后续校验、审批与执行依赖 PR8–PR11。
 
 以下保留原有接口与页面的交付记录，实际行为以各版本说明为准。
 
 控制面入口为 `app.main:app`，开发端口为 `38889`。工单与 Chat 使用独立后端；Chat 默认代理独立 Agent 服务的 `/api/chat`；工单会话经控制面绑定访问，不将普通聊天线程作为工单 Session。
+
+## 当前身份接口（PR7）
+
+- `POST /api/v1/auth/login`：`{username, password}`，要求允许的 Origin，返回身份、角色和 csrf_token，同时设置 HttpOnly Cookie。
+- `GET /api/v1/auth/me`：读取当前登录身份和 CSRF；未登录或过期返回 401。
+- `POST /api/v1/auth/logout`：要求 Cookie、Origin、X-CSRF-Token，撤销服务端会话。
+- 读取工单要求 viewer，修改和 Chat 要求 operator，处理策略要求 admin；权限不足为 403。工单列表和总数先做 SQL 范围过滤，详情越范围统一 404。
+- 后续人工 POST 均需 Cookie、精确 Origin 和 X-CSRF-Token；请求体过大为 413，五次登录失败触发 60 秒锁定（429）。DAGGER 和内部服务使用各自凭据，不能替代用户身份。
 
 ## 分页查询
 
@@ -35,9 +45,9 @@ PR6A 已按 [工单自动／人工处理与会话交互设计](work-order-intera
 { "reason": "已确认影响范围，开始处理" }
 ```
 
-提供请求体时 `reason` 为必填字符串，最长 1000 字符；去空白后不能为空，不接受额外字段。原因写入对应审计事件的 `details.reason`，与业务状态变更在同一事务内提交。开发用 `X-Actor-Id` 最长 128 字符，仍只是调用者声明，正式身份认证由 PR7 实现。
+提供请求体时 `reason` 为必填字符串，最长 1000 字符；去空白后不能为空，不接受额外字段。原因写入对应审计事件的 `details.reason`，与业务状态变更在同一事务内提交。actor 从已认证主体产生，客户端 `X-Actor-Id` 不参与身份或审计决策；审计详情记录服务端生成的 request ID。
 
-工作台要求填写操作原因及开发操作者，并阻止重复提交。网络中断或服务端错误可能意味着操作结果尚未确认，此时不自动重发，提示先关闭窗口并刷新确认。状态冲突返回 409，前端展示冲突并刷新实际状态；404 与 422 分别展示不存在和输入错误提示。
+工作台要求填写操作原因，操作者显示当前登录账号，并阻止重复提交。网络中断或服务端错误可能意味着操作结果尚未确认，此时不自动重发，提示先关闭窗口并刷新确认。状态冲突返回 409，前端展示冲突并刷新实际状态；404 与 422 分别展示不存在和输入错误提示。
 
 `allowed_actions` 来自后端现有状态约束：
 
@@ -51,9 +61,9 @@ PR6A 已按 [工单自动／人工处理与会话交互设计](work-order-intera
 
 ## 前后端连接
 
-Vite 开发代理将 `/api/v1` 转发至 `CONTROL_API_TARGET`（默认 `http://127.0.0.1:38889`），将 `/api/chat` 转发至 `CHAT_API_TARGET`（默认 `http://127.0.0.1:38888`）。浏览器默认同源请求，无需打开 CORS。部署静态页面时，可由反向代理继续分流两个路径，或构建时分别配置 `VITE_CONTROL_API_BASE`、`VITE_CHAT_API_BASE`。
+Vite 开发代理将 `/api/v1` 转发至 `CONTROL_API_TARGET`（默认 `http://127.0.0.1:38889`），将 `/api/chat` 转发至 `CHAT_API_TARGET`（默认 `http://127.0.0.1:38900`）。浏览器默认同源请求，无需打开 CORS。部署静态页面时，可由反向代理继续分流两个路径，或构建时分别配置 `VITE_CONTROL_API_BASE`、`VITE_CHAT_API_BASE`。
 
-直接跨域访问控制面时，设置服务端 `CORS_ORIGINS`，用逗号分隔明确的来源；默认为空。只允许 GET/POST 和 `Content-Type`、`X-Actor-Id` 请求头，不启用跨域凭据。生产部署的身份与权限控制仍需 PR7 完成。
+直接跨域访问控制面时，设置服务端 `CORS_ORIGINS`，用逗号分隔明确的来源；默认为空。允许 GET/POST、`Content-Type` 和 `X-CSRF-Token`，启用凭据；AUTH_ALLOWED_ORIGINS 同时必须精确允许前端来源。推荐同源反向代理。
 
 ## 页面与能力边界
 
@@ -82,7 +92,9 @@ PR4 在详情响应中追加两个可选字段，原有字段与路径不变：
 ```http
 POST /api/v1/work-orders/{id}/reanalyze
 Content-Type: application/json
-X-Actor-Id: local-developer
+Cookie: k8s_session=<登录会话>
+Origin: http://127.0.0.1:5173
+X-CSRF-Token: <登录或 me 返回的 token>
 
 { "reason": "需要更深入排查", "context_version": 1 }
 ```

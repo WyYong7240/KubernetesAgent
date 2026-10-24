@@ -4,7 +4,7 @@ from app.policy.views import plan_responses
 
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent_gateway.client import GatewayUnavailable, HttpAgentGateway
@@ -35,6 +35,7 @@ from app.models.enums import WorkOrderStatus
 from app.work_orders.transitions import allowed_manual_actions
 from app.work_orders.service import WorkOrderNotFoundError, WorkOrderService, WorkOrderStateError
 from app.work_orders.session_view import load_work_order_session
+from app.security.identity import actor, current_principal
 
 router = APIRouter(prefix="/api/v1", tags=["work-orders"])
 
@@ -60,7 +61,7 @@ def work_order_response(work_order: WorkOrder) -> WorkOrderResponse:
         last_error_code=work_order.last_error_code,
         created_at=work_order.created_at,
         updated_at=work_order.updated_at,
-        allowed_actions=allowed_manual_actions(work_order.status),
+        allowed_actions=(allowed_manual_actions(work_order.status) if current_principal.get() is None or "operator" in current_principal.get().roles else []),
         is_demo=work_order.queue_name.startswith("demo:"),
     )
 
@@ -244,7 +245,7 @@ async def change_state_response(
 @router.post("/work-orders/{work_order_id}/trigger", response_model=WorkOrderResponse)
 async def trigger_work_order(
     work_order_id: UUID,
-    x_actor_id: str | None = Header(default=None, max_length=128),
+    x_actor_id: str = Depends(actor),
     action: WorkOrderActionRequest | None = Body(default=None),
     session: AsyncSession = Depends(get_session),
 ) -> WorkOrderResponse:
@@ -254,7 +255,7 @@ async def trigger_work_order(
 @router.post("/work-orders/{work_order_id}/retry", response_model=WorkOrderResponse)
 async def retry_work_order(
     work_order_id: UUID,
-    x_actor_id: str | None = Header(default=None, max_length=128),
+    x_actor_id: str = Depends(actor),
     action: WorkOrderActionRequest | None = Body(default=None),
     session: AsyncSession = Depends(get_session),
 ) -> WorkOrderResponse:
@@ -304,7 +305,7 @@ async def get_work_order_session(
 @router.post("/work-orders/{work_order_id}/reanalyze", response_model=WorkOrderResponse)
 async def reanalyze_work_order(
     work_order_id: UUID,
-    x_actor_id: str | None = Header(default=None, max_length=128),
+    x_actor_id: str = Depends(actor),
     action: WorkOrderReanalysisRequest | None = Body(default=None),
     session: AsyncSession = Depends(get_session),
 ) -> WorkOrderResponse:
@@ -328,7 +329,7 @@ async def reanalyze_work_order(
 @router.post("/work-orders/{work_order_id}/cancel", response_model=WorkOrderResponse)
 async def cancel_work_order(
     work_order_id: UUID,
-    x_actor_id: str | None = Header(default=None, max_length=128),
+    x_actor_id: str = Depends(actor),
     action: WorkOrderActionRequest | None = Body(default=None),
     session: AsyncSession = Depends(get_session),
 ) -> WorkOrderResponse:

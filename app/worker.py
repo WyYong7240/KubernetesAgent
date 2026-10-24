@@ -65,6 +65,8 @@ async def run_context(args: argparse.Namespace) -> int:
 
     worker_settings = WorkerSettings.from_environment()
     engine, sessions = create_session_factory(settings.database_url)
+    from app.security.database import validate_runtime_if_required
+    await validate_runtime_if_required(engine)
     stop = asyncio.Event()
     previous = _install_signal_handlers(stop)
     try:

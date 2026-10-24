@@ -29,7 +29,13 @@ async def load_work_order_session(
         if not order.fault_contexts or not hasattr(gateway, "ensure_session"):
             raise WorkOrderStateError("Work order has no agent session yet.")
         # GET remains a read-only projection except this idempotent Session ensure.
-        ensured = await gateway.ensure_session(work_order_id)
+        from app.security.identity import current_principal
+        identity = current_principal.get()
+        if identity and not identity.development:
+            context = max(order.fault_contexts, key=lambda c: c.version)
+            ensured = await gateway.ensure_session(work_order_id, authorized_scope={"cluster": context.cluster, "namespace": context.namespace})
+        else:
+            ensured = await gateway.ensure_session(work_order_id)
         if ensured.get("work_order_id") != str(order.id) or ensured.get("session_type") != "work_order":
             raise WorkOrderStateError("Agent returned an invalid Session binding.")
         session_id = str(UUID(ensured["session_id"]))

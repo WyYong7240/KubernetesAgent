@@ -109,7 +109,7 @@ async def test_history_is_bounded_by_setting():
 
     async with sessions() as session:
         agent_session = AgentSession(
-            session_type="chat", external_thread_id="bounded", title="bounded"
+            session_type="chat", external_thread_id="bounded", title="bounded", owner_id="local-owner"
         )
         session.add(agent_session)
         await session.flush()

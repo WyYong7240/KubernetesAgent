@@ -1,12 +1,14 @@
 # Kubernetes 自检自愈 Agent：PR 实现计划
 
+2026-10-24 PR7 更新：已实现本地单账号登录、角色及 cluster/namespace 范围授权、DAGGER 防重放、个人会话归属和审计保护。当前迁移 head 为 `20261024_0010`；部署步骤、验证及尚待启用事项见 [PR7 交付记录](pr7-acceptance.md)。PR8–PR12 待实施，RAG 继续延期。下文早期交付记录保留为历史事实。
+
 2026-10-24 实现更新：PR6A 已新增阶段门控、模式配置、工单 Chat 会话与多轮草案交互；实际交付范围和验收状态见 [PR6A 交付记录](pr6a-acceptance.md)。后续章节包含历史交付记录和目标设计，当前实现以交付记录为准；沙箱／dry-run、审批和执行仍未开放。
 
 > 更新日期：2026-10-24
 >
 > 设计基线：[self-healing-agent-design.md](self-healing-agent-design.md)
 >
-> 状态：PR1–PR4 已完成并验证；PR5 核心链路与本轮可靠性修复已通过回归及真实模型 HTTP 闭环验收，RAG 迁移按用户要求延期、不属于本轮范围，详见第 6.2 节。PR6 已交付版本化计划、受限写候选与控制面静态策略闭环，详见第 7.1 节；PR7–PR12 待实施。PR 编号是项目交付序号，不是 GitHub Pull Request 编号。
+> 状态：PR1–PR4 已完成并验证；PR5 核心链路与本轮可靠性修复已通过回归及真实模型 HTTP 闭环验收，RAG 迁移按用户要求延期、不属于本轮范围，详见第 6.2 节。PR6 已交付版本化计划、受限写候选与控制面静态策略闭环，详见第 7.1 节；PR7 已交付，PR8–PR12 待实施。PR 编号是项目交付序号，不是 GitHub Pull Request 编号。
 
 2026-10-24 设计修订：新增 PR6A，补齐逐阶段人工控制与可从 Chat 访问的工单 Session；详见第 7.2 节及 [工单交互设计](work-order-interaction-design.md)。PR6A 基础交互已交付；后续验证能力不因 PR6A 完成而提前开放。此前 PR5／PR6 验收记录保留为历史交付事实。
 
@@ -364,8 +366,8 @@ python -m app.agent_gateway.dispatch # Outbox Dispatcher + Reconciler
 
 工作内容：
 
-1. 接入适用部署环境的认证（例如 OIDC），校验签名、issuer、audience 和过期时间；开发身份只能在明确的本地模式启用。
-2. 定义 viewer、operator、approver、admin 权限与集群/命名空间授权；租户如需要则同时纳入数据范围。
+1. 按已确认的单人局域网部署实现本地密码登录、可撤销服务端会话、CSRF、限速与会话配置失效，不接 OIDC；开发身份仅显式 development 回环模式启用。
+2. 定义 viewer、operator、approver、admin 权限与集群/命名空间授权；本轮无多租户，approver 只提供 PR9 角色基础。
 3. 后端从可信认证上下文生成审计 actor，停止把 `X-Actor-Id` 视为身份依据；前端同步登录与无权限提示。
 4. DAGGER 来源与凭据绑定，补充验签成功、缺失签名、篡改、来源不匹配测试；在现有幂等基础上定义请求防重放时间窗和密钥轮换。
 5. 分离迁移账号与运行账号，通过数据库权限限制审计表 UPDATE/DELETE；应用追加审计，运维保留的数据库管理权限单独记录。
@@ -379,6 +381,10 @@ python -m app.agent_gateway.dispatch # Outbox Dispatcher + Reconciler
 - 普通运行账号不能改删审计；迁移仍可用专用账号执行。
 - 认证 API 测试和前端登录联调通过。完成前只允许本地开发使用人工操作接口。
 - 内部分析接口拒绝未授权提交/查询/取消；工单 Session 和普通 Chat 历史均按用户权限隔离。PR5 本地联调使用明确的开发服务身份配置，PR7 完成前不部署共享环境。
+
+### 8.1 实际交付
+
+上述身份和权限边界已实现。新增迁移 `20261024_0010`、运行角色授权 SQL、密码初始化和测试发送器；旧个人 Chat 不自动认领。真实 PostgreSQL、受限 LOGIN 角色、四进程 HTTP 和浏览器认证链路的结果及启用步骤见 [PR7 交付与验收](pr7-acceptance.md)。真实 DAGGER 发送联调待发送端建设；现有业务服务没有自动切换账号或密码。
 
 ## 9. PR8：无凭据沙箱与 server-side dry-run
 

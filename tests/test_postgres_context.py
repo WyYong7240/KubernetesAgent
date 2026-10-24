@@ -2,7 +2,7 @@
 
 import os
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -10,7 +10,7 @@ from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import select, update, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
@@ -214,6 +214,12 @@ async def test_manual_retry_bumps_generation_and_supersedes_old_handover(databas
     _, requests = await rows(database)
     assert [request.status for request in requests] == [AnalysisRequestStatus.FAILED]
     assert requests[0].last_error_code == "superseded_by_retry"
+
+    # Exercise generation replacement independently of an immediate scheduling
+    # boundary on the shared test database (other tests use the same clock).
+    async with database[0].begin() as session:
+        await session.execute(update(WorkOrder).where(WorkOrder.id == order_id)
+            .values(next_run_at=func.clock_timestamp() - timedelta(days=1)))
 
     second_handler = handler(FakeMcp(responses(resources_get=TARGET_YAML.replace("55997826", "55997900"))), run_id=uuid4())
     second_worker = ContextWorker(database[0], owner="worker-b", handler=second_handler, settings=FAST)

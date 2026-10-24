@@ -209,8 +209,9 @@ async def test_action_reasons_are_validated_atomic_and_visible(postgres_app):
     detail = (await client.get(path)).json()
     audits = [item for item in detail["audit_events"] if item["event_type"] == "work_order.manual_triggered"]
     assert len(audits) == 1
-    assert audits[0]["actor_id"] == "dev-operator"
-    assert audits[0]["details"] == {"reason": "已确认影响范围"}
+    assert audits[0]["actor_id"] == "local-owner"  # Client actor headers never choose identity.
+    assert audits[0]["details"]["reason"] == "已确认影响范围"
+    assert audits[0]["details"]["request_id"] == response.headers["x-request-id"]
     assert (await client.post(path + "/cancel", json={"reason": "已由其他流程接管"})).status_code == 200
     canceled = (await client.get(path)).json()
     assert canceled["allowed_actions"] == []

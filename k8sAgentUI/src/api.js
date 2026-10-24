@@ -16,7 +16,7 @@ export class ApiError extends Error {
 export async function controlRequest(path, options = {}) {
   let response;
   try {
-    response = await fetch(`${controlApiBase}/api/v1${path}`, {
+    response = await authenticatedFetch(`${controlApiBase}/api/v1${path}`, {
       ...options,
       signal: options.signal || AbortSignal.timeout(15000),
     });
@@ -26,6 +26,8 @@ export async function controlRequest(path, options = {}) {
   }
   if (!response.ok) {
     const messages = {
+      401: "登录已过期，请重新登录。",
+      403: "当前账号没有此操作的权限。",
       404: "这张工单不存在或已不可访问。",
       409: "工单状态已变化，本次操作未生效。请刷新后重试。",
       422: "输入不符合要求，请检查操作原因或筛选条件。",
@@ -40,3 +42,4 @@ export async function controlRequest(path, options = {}) {
   }
   return response.json();
 }
+import { authenticatedFetch } from './auth';

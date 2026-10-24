@@ -17,7 +17,8 @@ try{
  const page=await browser.newPage({viewport:{width:1440,height:1000}}),errors=[];
  page.on('pageerror',e=>errors.push(String(e)));
  await page.route('**/api/**',async route=>{const req=route.request(),url=new URL(req.url());let result;
-  if(url.pathname.endsWith('/control')){const data=req.postDataJSON();mode=data.control_mode;revision++;result=order();}
+  if(url.pathname.endsWith('/auth/me'))result={user_id:'ui-test',roles:['viewer','operator','admin'],mode:'development',csrf_token:''};
+  else if(url.pathname.endsWith('/control')){const data=req.postDataJSON();mode=data.control_mode;revision++;result=order();}
   else if(url.pathname.endsWith('/analyze')||url.pathname.endsWith('/session/messages')){
    const data=req.postDataJSON();payloads.push(data);turns++;state='DIAGNOSED';
    if(data.kind==='plan')generation++;
@@ -42,7 +43,7 @@ try{
  assert.equal(payloads[2].kind,'plan');assert.equal(await page.evaluate(()=>window.injected),undefined);
  await page.getByRole('button',{name:'模式与接管',exact:true}).click();
  await page.getByLabel('当前控制权').selectOption('automatic');
- await page.getByLabel('操作者',{exact:true}).fill('ui-test');await page.getByLabel('原因',{exact:true}).fill('恢复自动');
+ await page.getByLabel('原因',{exact:true}).fill('恢复自动');
  await page.getByRole('button',{name:'保存模式',exact:true}).click();
  await page.getByText('自动处理',{exact:true}).waitFor();
  const desktopButton=await page.getByRole('button',{name:'发送',exact:true}).boundingBox();assert(desktopButton.y+desktopButton.height<=1000,'desktop composer clipped');

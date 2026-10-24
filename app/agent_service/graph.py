@@ -148,7 +148,7 @@ class LangGraphDiagnosisEngine:
         )
 
 
-def postgres_checkpointer(dsn: str) -> Callable[[], Any]:
+def postgres_checkpointer(dsn: str, *, setup: bool = True) -> Callable[[], Any]:
     """Async context manager factory for the PostgreSQL checkpointer.
 
     ``setup()`` is idempotent; it creates the checkpoint tables in the connection's
@@ -160,7 +160,11 @@ def postgres_checkpointer(dsn: str) -> Callable[[], Any]:
         from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
         async with AsyncPostgresSaver.from_conn_string(dsn) as saver:
-            await saver.setup()
+            if setup:
+                await saver.setup()
+            else:
+                from app.security.database import validate_checkpoint_connection
+                await validate_checkpoint_connection(saver.conn)
             yield saver
 
     return factory

@@ -5,12 +5,14 @@ import DOMPurify from "dompurify";
 import hljs from "highlight.js/lib/common";
 import "highlight.js/styles/github-dark.css";
 import { chatApiBase } from "../api";
+import { auth, authenticatedFetch } from '../auth';
 import AppIcon from "./AppIcon.vue";
 import ChatHistory from "./ChatHistory.vue";
 
-const HISTORY_KEY = "k8s_agent_chat_history";
-const USERS_KEY = "k8s_agent_users";
-const PRESETS_KEY = "k8s_agent_presets";
+const storageOwner = encodeURIComponent(auth.user?.user_id || 'anonymous');
+const HISTORY_KEY = `k8s_agent_chat_history:${storageOwner}`;
+const USERS_KEY = `k8s_agent_users:${storageOwner}`;
+const PRESETS_KEY = `k8s_agent_presets:${storageOwner}`;
 const greeting = {
   role: "ai",
   content: "你好！我是你的 Kubernetes 运维智能体。有什么可以帮你的？",
@@ -78,6 +80,21 @@ function saveStorage(key, value) {
   } catch {
     storageNotice.value = "浏览器未能保存记录；请及时导出需要保留的对话。";
   }
+}
+function importLegacyHistory() {
+  if (!window.confirm('确认此浏览器中的旧会话属于你，并将其导入当前登录账号？原记录会保留；服务端旧历史需另外完成归属迁移。')) return;
+  const legacy = readStorage('k8s_agent_chat_history');
+  if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) {
+    storageNotice.value = '没有可导入的旧会话。'; return;
+  }
+  let count = 0;
+  for (const [id, messages] of Object.entries(legacy)) {
+    if (!Object.hasOwn(chatHistory.value, id) && Array.isArray(messages)) {
+      chatHistory.value = { ...chatHistory.value, [id]: messages.filter(m => m && ['ai', 'user'].includes(m.role) && typeof m.content === 'string') };
+      count++;
+    }
+  }
+  storageNotice.value = `已导入 ${count} 个旧会话；未覆盖现有记录。`;
 }
 onMounted(() => {
   const history = readStorage(HISTORY_KEY);
@@ -287,7 +304,7 @@ async function sendMessage() {
   isLoading.value = true;
   scrollToBottom();
   try {
-    const response = await fetch(`${chatApiBase}/api/chat`, {
+    const response = await authenticatedFetch(`${chatApiBase}/api/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message: text, thread_id: threadId }),
@@ -513,7 +530,7 @@ async function sendMessage() {
             <button
               class="chat-operator"
               @click="settingsDialog.showModal()"
-              title="修改操作人"
+              title="修改消息显示名；审计身份以登录账号为准"
             >
               <AppIcon name="user" :size="14" /><span>{{ currentUser }}</span
               ><AppIcon name="chevron-down" :size="12" /></button
@@ -635,7 +652,7 @@ async function sendMessage() {
           </form>
         </section>
         <section class="chat-settings-section">
-          <h3><AppIcon name="user" :size="17" />操作人</h3>
+          <h3><AppIcon name="user" :size="17" />消息显示名</h3>
           <p>用于标记消息与导出报告，不代表登录身份。</p>
           <div class="chat-user-list">
             <div v-for="user in userList" :key="user" class="chat-user-option">
@@ -662,7 +679,7 @@ async function sendMessage() {
             <input
               aria-label="新操作人"
               v-model="newUserName"
-              placeholder="添加操作人…"
+              placeholder="添加显示名…"
               maxlength="80"
               :disabled="isLoading"
             /><button
@@ -673,6 +690,11 @@ async function sendMessage() {
               <AppIcon name="plus" :size="17" />
             </button>
           </form>
+        </section>
+        <section class="chat-settings-section">
+          <h3>旧会话迁移</h3>
+          <p>旧版浏览器历史保持原样，确认归属后可导入当前账号。</p>
+          <button class="chat-tool-button" @click="importLegacyHistory" :disabled="isLoading">导入此浏览器的旧会话</button>
         </section>
         <section class="chat-settings-section">
           <h3><AppIcon name="download" :size="17" />导出当前对话</h3>

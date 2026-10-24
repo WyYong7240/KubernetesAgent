@@ -13,8 +13,9 @@ def build_engine(settings: AgentServiceSettings) -> DiagnosisEngine:
     if settings.engine != "langgraph":
         raise ValueError(f"Unknown agent engine: {settings.engine}")
     model = build_model(settings)
+    from app.security.config import SecuritySettings
     checkpointer_factory = (
-        postgres_checkpointer(settings.checkpoint_dsn)
+        postgres_checkpointer(settings.checkpoint_dsn, setup=SecuritySettings.from_environment().mode == "development")
         if settings.checkpoint_enabled and settings.checkpoint_dsn
         else None
     )

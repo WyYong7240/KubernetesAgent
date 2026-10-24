@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 from uuid import UUID
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
@@ -17,13 +17,14 @@ from app.work_orders.interaction import policy_view, set_control, refresh_contex
 from app.work_orders.reanalysis import request_reanalysis
 from app.work_orders.service import WorkOrderService, WorkOrderNotFoundError, WorkOrderStateError
 from app.api.work_orders import work_order_response
+from app.security.identity import actor, order_scope_condition
 
 router = APIRouter(prefix="/api/v1", tags=["work-order-interaction"])
 
 
 def local_only(request: Request):
-    if request.app.state.settings.environment.lower() not in {"dev", "development", "test"}:
-        raise HTTPException(403, "PR6A interaction requires local development; trusted identity is pending PR7.")
+    # All PR6A routes now use the same authenticated and scoped request context.
+    return request.state.principal
 
 
 class ControlRequest(WorkOrderActionRequest):
@@ -73,7 +74,7 @@ async def get_policy(session: AsyncSession = Depends(get_session)):
 
 
 @router.post("/workflow-policy", dependencies=[Depends(local_only)])
-async def save_policy(payload: PolicyRequest, x_actor_id: str = Header(min_length=1, max_length=128), session: AsyncSession = Depends(get_session)):
+async def save_policy(payload: PolicyRequest, x_actor_id: str = Depends(actor), session: AsyncSession = Depends(get_session)):
     try:
         async with session.begin():
             current = await policy_view(session)
@@ -82,6 +83,9 @@ async def save_policy(payload: PolicyRequest, x_actor_id: str = Header(min_lengt
             row = WorkflowPolicy(revision=payload.revision + 1, default_mode=payload.default_mode,
                 sources=payload.sources, actor_id=x_actor_id, reason=payload.reason)
             session.add(row)
+            from app.security.models import record_security_event
+            record_security_event(session, "workflow_policy_changed", x_actor_id,
+                                  {"revision": row.revision, "reason": payload.reason})
             await session.flush()
     except IntegrityError as error:
         raise HTTPException(409, "Policy revision changed; refresh first.") from error
@@ -89,7 +93,7 @@ async def save_policy(payload: PolicyRequest, x_actor_id: str = Header(min_lengt
 
 
 @router.post("/work-orders/{order_id}/control", dependencies=[Depends(local_only)])
-async def control(order_id: UUID, payload: ControlRequest, x_actor_id: str = Header(min_length=1, max_length=128), session: AsyncSession = Depends(get_session)):
+async def control(order_id: UUID, payload: ControlRequest, x_actor_id: str = Depends(actor), session: AsyncSession = Depends(get_session)):
     try:
         order = await set_control(session, order_id, mode=payload.automation_mode, control_mode=payload.control_mode,
             revision=payload.control_revision, actor=x_actor_id, reason=payload.reason)
@@ -101,7 +105,7 @@ async def control(order_id: UUID, payload: ControlRequest, x_actor_id: str = Hea
 
 
 @router.post("/work-orders/{order_id}/refresh-context", dependencies=[Depends(local_only)])
-async def recollect(order_id: UUID, payload: WorkOrderActionRequest, x_actor_id: str = Header(min_length=1, max_length=128), session: AsyncSession = Depends(get_session)):
+async def recollect(order_id: UUID, payload: WorkOrderActionRequest, x_actor_id: str = Depends(actor), session: AsyncSession = Depends(get_session)):
     try:
         return work_order_response(await refresh_context(session, order_id, actor=x_actor_id, reason=payload.reason))
     except WorkOrderNotFoundError as error:
@@ -133,7 +137,13 @@ async def enqueue_turn(order_id: UUID, payload: TurnRequest, session: AsyncSessi
                 if existing.work_order_id != order_id or previous != message or existing.input_payload.get("task_type") != task:
                     raise WorkOrderStateError("Request ID is already bound to different input.")
                 return {"run_id": str(existing.run_id), "task_type": task, "status": existing.status.value}
-        ensured = await client.ensure_session(order_id)
+        from app.security.identity import current_principal
+        identity = current_principal.get()
+        if identity and not identity.development:
+            context = max(order.fault_contexts, key=lambda c: c.version)
+            ensured = await client.ensure_session(order_id, authorized_scope={"cluster": context.cluster, "namespace": context.namespace})
+        else:
+            ensured = await client.ensure_session(order_id)
         if ensured.get("work_order_id") != str(order_id) or ensured.get("session_type") != "work_order":
             raise WorkOrderStateError("Agent returned an invalid Session binding.")
         view = await client.session_view(UUID(ensured["session_id"]))
@@ -164,7 +174,7 @@ async def enqueue_turn(order_id: UUID, payload: TurnRequest, session: AsyncSessi
 
 @router.get("/work-order-sessions", dependencies=[Depends(local_only)])
 async def session_directory(page: int = Query(1, ge=1, le=1000000), page_size: int = Query(20, ge=1, le=100), session: AsyncSession = Depends(get_session)):
-    condition = WorkOrder.fault_contexts.any()
+    condition = WorkOrder.fault_contexts.any() & order_scope_condition()
     async with session.begin():
         total = await session.scalar(select(func.count(WorkOrder.id)).where(condition))
         latest_result = select(AgentAnalysisRequest.result).where(AgentAnalysisRequest.work_order_id == WorkOrder.id).order_by(

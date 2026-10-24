@@ -11,6 +11,7 @@ from app.db.models import AgentAnalysisRequest, FaultContext, WorkOrder
 from app.models.api import FaultScope
 from app.models.enums import AnalysisRequestStatus, AuditEventType, WorkOrderStatus
 from app.work_orders.service import WorkOrderNotFoundError, WorkOrderService, WorkOrderStateError
+from app.security.identity import order_scope_condition
 
 
 @asynccontextmanager
@@ -42,7 +43,7 @@ async def request_reanalysis(
     """
     async with business_transaction(session):
         order = await session.scalar(
-            select(WorkOrder).where(WorkOrder.id == work_order_id).with_for_update()
+            select(WorkOrder).where(WorkOrder.id == work_order_id, order_scope_condition()).with_for_update()
         )
         if order is None:
             raise WorkOrderNotFoundError(str(work_order_id))

@@ -176,6 +176,8 @@ async def _run_service() -> None:
     if not settings.database_url:
         raise ValueError("DATABASE_URL or AGENT_DATABASE_URL is required for the analysis runner")
     engine, sessions = create_session_factory(settings.database_url)
+    from app.security.database import validate_runtime_if_required
+    await validate_runtime_if_required(engine)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     previous = {}

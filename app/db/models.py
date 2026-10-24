@@ -283,6 +283,8 @@ class AgentSession(Base):
     )
     work_order_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
     external_thread_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    owner_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    authorized_scope: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     title: Mapped[str | None] = mapped_column(String(200), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
@@ -305,6 +307,7 @@ class AgentSession(Base):
         ),
         Index(
             "uq_agent_sessions_chat_thread",
+            "owner_id",
             "external_thread_id",
             unique=True,
             postgresql_where=text("session_type = 'chat'"),

@@ -16,7 +16,7 @@ VALID_EVENT = {
 
 def test_production_dagger_endpoint_requires_secret_configuration() -> None:
     app = create_app(Settings(environment="production"))
-    with TestClient(app) as client:
+    with TestClient(app, client=("127.0.0.1", 12345)) as client:
         response = client.post("/api/v1/root-cause-events", json=VALID_EVENT)
 
     assert response.status_code == 503
@@ -24,7 +24,7 @@ def test_production_dagger_endpoint_requires_secret_configuration() -> None:
 
 def test_invalid_dagger_signature_is_rejected_before_database_access() -> None:
     app = create_app(Settings(environment="production", dagger_webhook_secret="expected-secret"))
-    with TestClient(app) as client:
+    with TestClient(app, client=("127.0.0.1", 12345)) as client:
         response = client.post(
             "/api/v1/root-cause-events",
             json=VALID_EVENT,
@@ -46,7 +46,7 @@ def test_health_endpoint_does_not_require_database() -> None:
 def test_cors_is_explicit_and_supports_workbench_action_headers() -> None:
     app = create_app(Settings(cors_origins=("http://localhost:5173",)))
     with TestClient(app) as client:
-        headers = {"Origin": "http://localhost:5173", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type,x-actor-id"}
+        headers = {"Origin": "http://localhost:5173", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type,x-csrf-token"}
         allowed = client.options("/api/v1/work-orders/example/trigger", headers=headers)
         assert allowed.status_code == 200
         assert allowed.headers["access-control-allow-origin"] == "http://localhost:5173"

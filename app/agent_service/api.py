@@ -33,6 +33,8 @@ from app.agent_service.service import (
     submit_run,
 )
 from app.db.session import get_session
+from app.security.identity import current_principal, require_scope
+from app.models.api import FaultScope
 
 
 class SessionMessageView(BaseModel):
@@ -102,7 +104,7 @@ def verify_internal_token(
     request: Request,
     x_internal_service_token: str | None = Header(default=None, alias="X-Internal-Service-Token"),
 ) -> None:
-    """Optional shared service token until PR7 adds trusted service identity."""
+    """Legacy transport compatibility; PR7 middleware requires a service principal."""
     settings = service_settings(request)
     if settings.internal_token is None:
         return
@@ -124,6 +126,7 @@ async def submit_analysis_run(
     session: AsyncSession = Depends(get_session),
 ) -> AnalysisReceipt:
     settings = service_settings(request)
+    require_scope(payload.authorized_scope.model_dump())
     encoded = json.dumps(payload.model_dump(mode="json"), ensure_ascii=False).encode("utf-8")
     if len(encoded) > settings.max_input_bytes:
         raise HTTPException(
@@ -168,6 +171,7 @@ async def get_analysis_run(
     try:
         async with session.begin():
             run = await get_run(session, parsed)
+            require_scope(run.input_request.get("authorized_scope") or {})
     except AnalysisRunNotFoundError as error:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Analysis run not found.") from error
     return snapshot_of(run)
@@ -188,6 +192,8 @@ async def cancel_analysis_run(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Analysis run not found.") from error
     try:
         async with session.begin():
+            run = await get_run(session, parsed, for_update=True)
+            require_scope(run.input_request.get("authorized_scope") or {})
             run = await cancel_run(session, parsed)
     except AnalysisRunNotFoundError as error:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Analysis run not found.") from error
@@ -216,6 +222,7 @@ async def chat(
                     thread_id=payload.thread_id,
                     message=payload.message,
                     history_limit=settings.chat_history_limit,
+                    owner_id=request.state.principal.id,
                 )
         except IntegrityError:
             # Two first turns raced to create the same thread; retry once on the existing row.
@@ -226,6 +233,7 @@ async def chat(
                     thread_id=payload.thread_id,
                     message=payload.message,
                     history_limit=settings.chat_history_limit,
+                    owner_id=request.state.principal.id,
                 )
     except ChatUnavailable as error:
         detail = (
@@ -254,6 +262,11 @@ async def get_session_view(
     try:
         async with session.begin():
             agent_session, messages, runs = await load_session_view(session, parsed, before_sequence=before_sequence)
+            identity = current_principal.get()
+            if identity and not identity.development:
+                if agent_session.session_type.value != "work_order":
+                    raise HTTPException(403, "Service identity cannot read personal Chat sessions.")
+                require_scope(agent_session.authorized_scope or {})
     except SessionNotFoundError as error:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found.") from error
     return SessionView(
@@ -290,15 +303,20 @@ async def get_session_view(
 class EnsureSessionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     work_order_id: UUID
+    authorized_scope: FaultScope | None = None
 
 
 @router.post("/work-order-sessions/ensure", dependencies=[Depends(verify_internal_token)])
 async def ensure_session(payload: EnsureSessionRequest, session: AsyncSession = Depends(get_session)):
     from app.agent_service.service import ensure_work_order_session
+    scope = payload.authorized_scope.model_dump(mode="json") if payload.authorized_scope else None
+    require_scope(scope or {})
     try:
         async with session.begin():
-            row = await ensure_work_order_session(session, payload.work_order_id)
+            row = await ensure_work_order_session(session, payload.work_order_id, authorized_scope=scope)
     except IntegrityError:
         async with session.begin():
-            row = await ensure_work_order_session(session, payload.work_order_id)
+            row = await ensure_work_order_session(session, payload.work_order_id, authorized_scope=scope)
+    except AnalysisConflictError as error:
+        raise HTTPException(409, str(error)) from error
     return {"session_id": str(row.id), "work_order_id": str(row.work_order_id), "session_type": "work_order"}

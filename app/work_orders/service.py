@@ -17,6 +17,7 @@ from app.db.models import AgentAnalysisRequest, RootCauseEvent, WorkOrder
 from app.models.api import RootCauseEventCreate
 from app.models.enums import AnalysisRequestStatus, AuditEventType, AutomationMode, WorkOrderStatus
 from app.work_orders.transitions import InvalidStateTransition, ensure_transition
+from app.security.identity import order_scope_condition
 
 SENSITIVE_KEY = re.compile(r"(?:api[-_]?key|authorization|password|secret|token)", re.IGNORECASE)
 
@@ -150,7 +151,7 @@ class WorkOrderService:
                 selectinload(WorkOrder.analysis_requests),
                 selectinload(WorkOrder.command_plans),
             )
-            .where(WorkOrder.id == work_order_id)
+            .where(WorkOrder.id == work_order_id, order_scope_condition())
         )
         work_order = await self.session.scalar(statement)
         if work_order is None:
@@ -160,6 +161,7 @@ class WorkOrderService:
     async def list_work_orders(self, limit: int = 50) -> list[WorkOrder]:
         statement = (
             select(WorkOrder)
+            .where(order_scope_condition())
             .order_by(WorkOrder.created_at.desc(), WorkOrder.id.desc())
             .limit(limit)
         )
@@ -171,7 +173,7 @@ class WorkOrderService:
     async def search_work_orders(
         self, *, page: int, page_size: int, status: WorkOrderStatus | None = None, source: str | None = None
     ) -> tuple[list[WorkOrder], int]:
-        filters = []
+        filters = [order_scope_condition()]
         if status is not None:
             filters.append(WorkOrder.status == status)
         if source:
@@ -325,7 +327,7 @@ class WorkOrderService:
 
     async def _get_work_order_for_update(self, work_order_id: UUID) -> WorkOrder:
         work_order = await self.session.scalar(
-            select(WorkOrder).where(WorkOrder.id == work_order_id).with_for_update()
+            select(WorkOrder).where(WorkOrder.id == work_order_id, order_scope_condition()).with_for_update()
         )
         if work_order is None:
             raise WorkOrderNotFoundError(str(work_order_id))

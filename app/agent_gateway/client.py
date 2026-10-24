@@ -105,6 +105,9 @@ class HttpAgentGateway:
         response = await self._request("GET", path)
         return self._json(response)
 
-    async def ensure_session(self, work_order_id: UUID) -> dict[str, Any]:
-        response = await self._request("POST", "/internal/v1/work-order-sessions/ensure", {"work_order_id": str(work_order_id)})
+    async def ensure_session(self, work_order_id: UUID, *, authorized_scope: dict | None = None) -> dict[str, Any]:
+        payload = {"work_order_id": str(work_order_id)}
+        if authorized_scope is not None:
+            payload["authorized_scope"] = authorized_scope
+        response = await self._request("POST", "/internal/v1/work-order-sessions/ensure", payload)
         return self._json(response)

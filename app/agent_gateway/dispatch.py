@@ -588,6 +588,8 @@ def main() -> None:
         if not settings.database_url:
             raise ValueError("DATABASE_URL is required for the dispatcher")
         engine, sessions = create_session_factory(settings.database_url)
+        from app.security.database import validate_runtime_if_required
+        await validate_runtime_if_required(engine)
         dispatcher = AnalysisDispatcher(
             sessions,
             owner=args.owner or f"dispatcher-{os.getpid()}-{uuid4().hex[:8]}",

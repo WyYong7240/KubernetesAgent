@@ -20,6 +20,13 @@ def append_audit_event(
     to_status: WorkOrderStatus | None = None,
     details: dict[str, Any] | None = None,
 ) -> AuditEvent:
+    from app.security.identity import current_principal, current_request_id
+    identity = current_principal.get()
+    details = dict(details or {})
+    if current_request_id.get():
+        details["request_id"] = current_request_id.get()
+    if identity and (actor_type == "human" or actor_type == "ingress"):
+        actor_id = identity.id
     event = AuditEvent(
         work_order_id=work_order_id,
         event_type=event_type,

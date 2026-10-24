@@ -55,6 +55,10 @@ class ReadOnlyTools:
             raise ToolDenied("namespace_invalid")
         if namespace not in self.settings.allowed_namespaces:
             raise ToolDenied("namespace_not_allowed")
+        from app.security.identity import current_principal
+        identity = current_principal.get()
+        if identity and not identity.development and namespace not in identity.namespaces:
+            raise ToolDenied("namespace_not_authorized")
         return namespace
 
     def _kind(self, arguments: dict[str, Any]) -> str:

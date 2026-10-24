@@ -210,7 +210,7 @@ async def test_control_history_prevents_lossy_downgrade(database, stack):
     def downgrade(connection):
         config.attributes['connection']=connection
         command.downgrade(config, '20261023_0008')
-    with pytest.raises(RuntimeError,match='PR6A interaction history exists'):
+    with pytest.raises(RuntimeError,match='PR7 identity history exists|PR6A interaction history exists'):
         async with database[1].begin() as connection:
             await connection.run_sync(downgrade)
 

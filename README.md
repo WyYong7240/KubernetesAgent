@@ -1,12 +1,12 @@
 # Kubernetes 运维智能体 (K8s-Ops-Agent)
 
-PR6A 工单交互更新：Chat 页面新增“工单会话”；人工逐阶段启动、模式与接管、默认／来源配置及新版草案生成见 [交付说明](docs/pr6a-acceptance.md)。升级迁移后须重启后端进程。
+PR7 已实现本地单账号登录、角色和范围授权、DAGGER 签名接入及审计保护。首次切换请按 [PR7 部署与验收](docs/pr7-acceptance.md) 迁移数据库、分离运行账号并初始化密码，再重启服务。PR6A 工单交互见 [交付说明](docs/pr6a-acceptance.md)。
 
 这是一个基于 **LangGraph** 和 **MCP (Model Context Protocol)** 构建的高级 Kubernetes 运维智能体。它能够通过自然语言与用户交互，自动执行集群诊断、日志查询、资源管理等任务，并结合 RAG 知识库提供专业的排错建议。
 
 ## 项目状态与交接入口
 
-截至 2026-10-23，PR1–PR5 的事件、采集、独立 Agent 真实模型分析与 Chat 闭环已完成（RAG 延期）；PR6 已实现包含 Deployment 扩容/滚动重启候选的版本化计划、控制面独立策略校验及工作台展示。静态通过的变更候选可到 `PLAN_READY`，尚未连接沙箱、dry-run、审批或写执行。详见 [PR6 交付与验收](docs/pr6-acceptance.md)。下文旧 Agent 功能介绍描述早期 Chat Demo。
+截至 2026-10-24，PR1–PR6A 已交付事件、采集、独立 Agent 分析、版本化计划及工单会话交互；PR7 增加身份与部署权限边界（RAG 延期）。静态通过的变更候选可到 `PLAN_READY`，沙箱、dry-run、审批和写执行仍由 PR8–PR11 实现。下文旧 Agent 功能介绍描述早期 Chat Demo，当前运行入口与认证以 [PR7 交付记录](docs/pr7-acceptance.md) 为准。
 
 - 接手开发先读：[Agent 交接说明](docs/agent-handoff.md)，包含架构边界、代码入口、提交基线、验证记录和 PR5 前置条件。
 - 总体设计：[自愈 Agent 设计](docs/self-healing-agent-design.md)。
@@ -45,7 +45,9 @@ PR6A 工单交互更新：Chat 页面新增“工单会话”；人工逐阶段�
 4. **RESEARCH** <-> **rag_tools** (调用 RAG 文档工具)
 5. 专家处理完毕后返回 **Supervisor**，决定是否 **FINISH**。
 
-## 📦 部署与运行
+## 📦 早期 Chat Demo（历史说明）
+
+以下 `k8sAgent.py` 是早期独立 Demo，不是当前工作台入口；仅用于本机调试，不纳入 PR7 认证服务。当前部署使用下节的独立控制面和 Agent 服务。
 
 ### 1. 环境准备
 
@@ -96,19 +98,26 @@ pip install -e ".[dev]"
 # 2. 启动本地 PostgreSQL（需要 Docker）
 docker compose up -d postgres
 
-# 3. 首次配置时复制模板（已有 .env 时直接编辑，不要覆盖），然后执行迁移
+# 3. 首次配置时复制模板（已有 .env 时直接编辑，不要覆盖）
 cp .env.example .env
+# 按 PR7 部署说明先配置 MIGRATION_DATABASE_URL，用专用迁移账号升级
 python -m alembic upgrade head
 
-# 4. 启动工单 API
+# 4. 完成 PR7 Checkpoint 准备、运行账号授权、DATABASE_URL 切换和本机密码初始化后启动
 python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 38889
 ```
 
-开发环境的 `POST /api/v1/root-cause-events` 接收版本化 DAGGER 事件；`manual_only` 工单先进入 `WAITING_MANUAL`，然后由 `POST /api/v1/work-orders/{id}/trigger` 进入队列。可通过 `GET /api/v1/work-orders` 与 `GET /api/v1/work-orders/{id}` 查询。生产环境必须设置 `DAGGER_WEBHOOK_SECRET`，并通过 `X-Dagger-Signature: sha256=<hex>` 对请求体进行 HMAC-SHA256 验签。
+`POST /api/v1/root-cause-events` 接收版本化 DAGGER 事件；`manual_only` 工单先进入 `WAITING_MANUAL`，然后由已登录 operator 触发进入队列。local 模式使用 `DAGGER_SIGNING_KEYS` 与 v1 签名协议，绑定 key ID、时间戳、请求 UUID 和原始请求体，支持防重放和密钥轮换；完整协议见 [PR7 交付记录](docs/pr7-acceptance.md)。旧 `DAGGER_WEBHOOK_SECRET` 仅兼容显式 development 模式。
 
-控制面需要 Python 3.12+。FastAPI 和 Alembic 均自动读取项目根目录的 `.env`，进程环境变量优先于文件；Windows 访问 WSL PostgreSQL 时使用 `127.0.0.1:5432`。工单测试不需要 LLM API Key。当前支持的自动化模式为 `manual_only` 和 `auto_triage`，其他模式返回 `422`。人工操作 API 暂用于本地开发，`X-Actor-Id` 仅记录操作者，不代表身份认证；正式部署前需要接入认证和权限控制。
+控制面需要 Python 3.12+。FastAPI 和 Alembic 均自动读取项目根目录的 `.env`，进程环境变量优先于文件；Windows 访问 WSL PostgreSQL 时使用 `127.0.0.1:5432`。工单测试不需要 LLM API Key。当前支持的自动化模式为 `manual_only` 和 `auto_triage`，其他模式返回 `422`。人工 API 使用登录 Cookie 与 CSRF，actor 由后端固定，不接受客户端声明身份。认证缺失配置会拒绝启动；本机测试可显式设置 `AUTH_MODE=development`，该模式仅允许回环访问。
 
-API 启动后，打开 `http://127.0.0.1:38889/docs` 即可在 Swagger 中提交 `examples/root-cause-event.json` 的样例。也可以在 Windows PowerShell 中执行：
+local 模式可用测试发送器发送签名样例（正式 DAGGER 发送端尚未构建）：
+
+```powershell
+python -m app.security.send_event examples/root-cause-event.json
+```
+
+以下无签名示例只适用于显式 `AUTH_MODE=development` 的回环测试，且未配置旧 DAGGER secret；local 模式不能直接运行：
 
 ```powershell
 $baseUrl = 'http://127.0.0.1:38889'
@@ -155,8 +164,8 @@ python -m app.agent_service.runner
 ```
 
 - 图结构为 `evidence → diagnose → plan → finalize`，模型只能填写严格 schema；旧版 `drafts` 仍只接受只读语法；PR6 `candidates` 可包含受控 Deployment 扩容和滚动重启，由控制面独立校验并保存接受/拒绝记录。结构化输出失败只修复一次（`model_output_invalid`），超时记 `model_timeout`，引用不存在证据记 `invalid_evidence`；结果记录 `model` 与 `prompt_version`。
-- Checkpointer 使用 `langgraph-checkpoint-postgres`（psycopg），默认由 `DATABASE_URL` 推导出 `postgresql://` DSN，首次运行自动创建 `checkpoint*` 表；Windows 下 Runner 会自动切换到 `SelectorEventLoop`（psycopg async 不支持 Proactor）。
-- 兼容旧 Chat 的 `POST /api/chat`（`{message, thread_id} → {reply}`）：chat Session 按 `thread_id` 唯一、消息持久化且历史有界；未配置模型时返回 `503`。**工作台已默认切换到该服务（38900）**。
+- Checkpointer 使用 `langgraph-checkpoint-postgres`（psycopg），默认由运行连接推导 DSN。local 模式须先用 `python -m app.security.prepare_checkpoints` 以迁移账号建表，再授予运行权限；运行阶段拒绝管理账号。Windows 下 Runner 自动使用 `SelectorEventLoop`。
+- `POST /api/chat`（`{message, thread_id} → {reply}`）使用登录 Cookie 与 CSRF，Chat Session 按可信 owner 与 thread 联合唯一，消息持久化且历史有界；未配置模型时返回 `503`。工作台默认使用该服务（38900）。旧个人会话须明确认领，不能通过猜测 thread 读取。
 - `recorded` 模型是确定性替身：结果标记 `simulated`、不产生命令草案，只能验证链路；配置 `AGENT_MODEL_NAME` / `AGENT_MODEL_BASE_URL` / `AGENT_MODEL_API_KEY`（或 `DEEPSEEK_*`）后设 `AGENT_SERVICE_MODEL=openai` 走真实模型。已用 DeepSeek `deepseek-flash` 验证：单次诊断约 11 秒、生成只读草案，工单真实端到端约 21 秒到达 `DIAGNOSED`。DeepSeek 不支持 `json_schema`，实现使用 JSON 模式并在提示词中注入 schema；模型客户端显式构造 httpx，规避本机 `NO_PROXY` 中 `[::1]` 造成的解析失败。
 
 控制面 `python -m app.agent_gateway.dispatch` 负责两件事：按短租约领取 Outbox 并 HTTP 提交（成功则工单 `CONTEXT_READY → DIAGNOSING`），以及轮询结果、校验 `run_id/input_hash/context_hash/analysis_generation/context_version` 绑定后导入（成功则 `DIAGNOSING → DIAGNOSED`）。可重试错误按指数退避，永久错误把 Outbox 与工单同时置为失败；业务取消会把已提交的 Run 标记为取消并由 Dispatcher 补发取消请求。
