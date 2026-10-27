@@ -32,6 +32,8 @@
 6. 在本机终端执行 `python -m app.security.bootstrap`，交互设置至少 12 字符的密码。工具只将哈希和随机服务凭据写入已忽略的 `.env`，不打印秘密。默认用户名 `local-owner`。密码轮换用 `--rotate-password`。
 7. 核对 cluster/namespace 与现有 CONTEXT 白名单一致。回环开发入口默认 `http://127.0.0.1:5173` / `http://localhost:5173`，`AUTH_COOKIE_SECURE=false`；后端继续绑定 127.0.0.1。按 README 启动原有五个后台进程和前端，在登录页输入本地账号。
 
+修改 `.env` 中账号、密码哈希、角色或 cluster/namespace 后，必须同步重启控制面 API 和 Agent API，以及使用这些配置的后台进程，再重新登录。这些配置参与会话版本校验，且各进程在启动时加载配置；仅重启 Agent 会造成旧控制面仍能登录、Chat 却返回 401 并回到登录页。不要通过禁用认证或忽略 401 处理此问题。
+
 角色准备示例（以数据库 owner 执行，密码通过数据库客户端的安全交互设置）：
 
 ```sql

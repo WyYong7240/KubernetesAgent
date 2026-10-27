@@ -5,8 +5,17 @@
 ## 已确认的环境
 
 - 沙箱部署在 Kubernetes master 所在的 Linux 服务器，当前系统远程调用。
-- 使用现有提供 MCP 的测试集群，目标范围限定为 `social-network`。此前 PR6 验收命令使用此名称；部署前仍检查实际 namespace 和配置一致。
-- Kubernetes 版本用户预计为 1.30.3，尚待实际查询。
+- 使用现有提供 MCP 的测试集群；最初拟沿用 `social-network`，后由用户指定 `k8sagentsystem` 为 PR8 专用测试范围。`social-network` 仅保留已有只读诊断接入。
+- 2026-10-27 用户提供只读预检输出：Kubernetes 服务端实际为 `v1.30.1`，客户端为 `v1.30.14`（linux/amd64）；`social-network` 为 Active。
+- 同次预检：`x86_64`、20 个可用逻辑 CPU，内存总量 62 GiB、available 53 GiB，无 swap；根分区总量 914 GiB、可用 769 GiB。以上为检查时快照，不代表已预留沙箱资源。
+- 补充预检确认系统为 Ubuntu 22.04.5 LTS（Jammy）。PATH 中发现 `/usr/local/bin/nerdctl` 和 `/usr/local/bin/containerd`，未发现 Docker/Podman；`nerdctl version` 成功返回服务端信息：nerdctl `v2.1.1`、containerd `v2.1.0`、runc `1.1.15`、buildctl `v0.21.1`。服务连接可用，但沙箱所需隔离与资源限制、调用账号权限及 kubelet 使用的运行时端点仍待部署预检验证。
+- API discovery 已确认暴露 `admissionregistration.k8s.io/v1` 的 `ValidatingAdmissionPolicy` 和 `ValidatingAdmissionPolicyBinding`；这不代替安装权限及准入规则真实生效验收。此前查询中的粘贴错误已通过重查排除。
+- 2026-10-27 用户补充：服务器地址为 `192.168.3.221`，管理用户 `abc` 尚未配置免密，root 已配置 SSH 免密（本轮未验证连接）。认证秘密不记录于本文。
+- 用户指定专用测试 namespace 为 `k8sagentsystem`，由用户创建；尚未查询确认其存在。PR8 测试对象及验收权限改以此 namespace 为范围，部署清单不得继续硬编码 `social-network`。现有 `social-network` 诊断配置保留，新增测试范围需显式同步控制面、Agent、上下文采集及 validator 配置；不据此授予业务 namespace 的变更权限。
+- 用户确认 PR7 正式账号初始化、业务库迁移与独立运行角色切换均未操作，先引导完成本机启用，再做 PR8 完整用户链路验收。
+- 后续启用进展：用户已在服务器以 nerdctl 部署 PostgreSQL 16，并提供业务库迁移至 `20261024_0010 (head)`、Checkpoint 准备及账号初始化成功输出。本机只读检查确认 `AUTH_MODE=local`、账号 `local-owner`；控制面与 Agent 均通过 `k8s_agent_runtime` 连接服务器数据库及运行角色安全检查，Checkpoint 连接安全检查与表读取通过，四张审计/计划/策略表均可读且无 UPDATE 权限。当前授权 namespace 仍为 `social-network`；`k8sagentsystem` 尚未加入。真实浏览器登录、Chat/工单联调与后台进程启动仍待验收，不能据此宣称 PR7 正式启用已整体验收。
+- 后续更新：用户确认工作台真实登录成功并修改 `.env`；本机复查确认用户授权、上下文采集及 Agent 三处 namespace 均为 `social-network,k8sagentsystem`，认证配置校验通过，Agent 为 `langgraph/openai`。Chat 与工单真实链路尚待验证。当前代理进程尝试以 SSH BatchMode 连接 `root@192.168.3.221` 返回权限拒绝，说明此执行上下文不能使用现有免密配置；不据此认定用户终端的 SSH 配置失效，服务器预检可由用户终端执行。
+- 真实只读联调进展：用户确认 Chat 已列出 `k8sagentsystem/pr8-test-web`（Deployment 2/2、两个 Pod Running）。本机执行 `python -m app.context.smoke --namespace k8sagentsystem --kind Deployment --name pr8-test-web` 成功，`completeness=complete`、`errors=[]`；对象、Pod、日志、事件、资源指标及 Prometheus 查询均成功，HPA 为 false，PDB disruptionsAllowed 为 1。当前 `enrolled=false`，尚缺 namespace 的 `ops-agent.io/enrolled=true` 接入标记，变更候选将被静态策略拒绝；此记录仅证明 Chat/上下文真实只读链路，不代表工单全链路或 PR8 沙箱/dry-run 通过。
 - 用户可以安装 RBAC 与准入策略；实施时提供带解释的清单、检查、安装及撤销步骤，无需用户先自行设计策略。
 - PR8 仅交付验证，不启动 PR9 审批或 PR10 实际修复执行。DAGGER 发送端建设不阻塞 PR8 开发。
 
@@ -24,7 +33,7 @@
 
 ## 集群身份与准入
 
-1. 为 validator 创建独立 ServiceAccount，Role/RoleBinding 限定 `social-network`，读取目标及相关 HPA/PDB/Quota 等必要事实，仅增加规范动作所需的变更 verb/subresource。
+1. 为 validator 创建独立 ServiceAccount，Role/RoleBinding 限定 `k8sagentsystem`，读取目标及相关 HPA/PDB/Quota 等必要事实，仅增加规范动作所需的变更 verb/subresource。
 2. RBAC 不能区分 dry-run 与实际写入。必须配套准入规则：匹配 validator 的精确身份，变更请求只有 dry-run 才允许；再约束资源、字段、目标和 namespace。策略需要覆盖实际采用的主资源与子资源路径，不能只覆盖其中一条。
 3. 优先使用 Kubernetes 原生 ValidatingAdmissionPolicy 与 Binding。该能力从 1.30 稳定；实际集群是否暴露 API、启用控制器、具备正确权限，须预检并通过真实请求验证。
 4. deny-only 规则应按 validator 身份覆盖其变更请求，namespace 与资源白名单另行收紧；避免仅匹配允许 namespace 而留下其他路径漏洞。管理员及原有业务身份不纳入这套 validator 专属限制。策略不可由 validator 修改。
