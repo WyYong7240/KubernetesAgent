@@ -1,8 +1,10 @@
 # KubernetesAgent 开发交接说明
 
-2026-10-25 PR8 准备：用户确认在 master 所在 Linux 服务器部署可远程调用的沙箱，沿用 MCP 测试集群并限定 `social-network`，预计 Kubernetes 1.30.3（待核实），可安装 RBAC/准入策略。组件边界、安装顺序、预检命令与用户准备事项见 [PR8 实施准备](pr8-implementation-plan.md)。PR8 尚未实现或部署。
+2026-10-27 最新进展：本机 PR7 账号、服务器业务库迁移、独立运行账号及 Checkpoint 已配置，工作台真实登录、Chat 的 MCP 查询和上下文采集通过。PR8 专用测试范围为 `k8sagentsystem`，`pr8-test-web` 两副本就绪；`social-network` 保留已有只读诊断。集群实际为 Kubernetes `v1.30.1`，服务器 Ubuntu 22.04.5、nerdctl/containerd 已核实。沙箱、受限 dry-run validator 及准入保护尚未实现或部署，详见 [PR8 实施准备](pr8-implementation-plan.md)。
 
-当前代码基线：本地 `dev` 的 PR7 提交 `8021a85`，未推送远端。PR7 全量回归 **317 passed**，前端构建、四进程 HTTP 与浏览器验收通过。实现与隔离验收完成，现有业务环境尚未启用新认证；待初始化本机密码、迁移业务库、分离运行账号及配置局域网 HTTPS。DAGGER 正式发送端待建设，下一开发阶段为 PR8。
+当前代码基线：本地 `dev` 已归档至 `9f79d4a`（环境准备与测试清单），PR7 功能提交为 `8021a85`，均未在本轮推送。PR7 历史全量回归 **317 passed**，本轮未重跑全量回归；本轮验证为运行账号权限、真实登录/Chat 与真实只读采集。工单事件到候选的新环境完整链路尚待复验，DAGGER 正式发送端待建设。下一开发阶段为 PR8，不需要用户先自行搭建完整沙箱或设计准入规则。
+
+后续实施注意：先核实 namespace 接入标记（最近采集为 `enrolled=false`），再实现持久校验任务、远程隔离 Runner、限定 validator 和准入策略及 UI 阶段操作；部署时验证禁网和资源限制。服务器曾因缺少 CNI bridge 插件无法启动 nerdctl 默认网络，PostgreSQL 改用 host 网络并监听指定 LAN 地址，该方式不能用于 PR8 沙箱。应用仍从本机回环工作台登录，尚未验收局域网 HTTPS 工作台。当前代理执行上下文无法使用 root SSH 免密，服务器操作暂由用户终端执行。修改身份/范围配置须同步重启控制面与 Agent 并重新登录，避免配置版本不一致造成 Chat 401。
 
 2026-10-24 PR7 更新：已实现本地单账号登录、角色及 cluster/namespace 范围授权、DAGGER 防重放、个人会话归属和审计保护。当前迁移 head 为 `20261024_0010`；部署步骤、验证及尚待启用事项见 [PR7 交付记录](pr7-acceptance.md)。PR8–PR12 待实施，RAG 继续延期。下文早期交付记录保留为历史事实。
 

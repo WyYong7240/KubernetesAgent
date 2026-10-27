@@ -6,7 +6,7 @@ PR7 已实现本地单账号登录、角色和范围授权、DAGGER 签名接入
 
 ## 项目状态与交接入口
 
-截至 2026-10-24，PR1–PR6A 已交付事件、采集、独立 Agent 分析、版本化计划及工单会话交互；PR7 增加身份与部署权限边界（RAG 延期）。静态通过的变更候选可到 `PLAN_READY`，沙箱、dry-run、审批和写执行仍由 PR8–PR11 实现。下文旧 Agent 功能介绍描述早期 Chat Demo，当前运行入口与认证以 [PR7 交付记录](docs/pr7-acceptance.md) 为准。
+截至 2026-10-27，PR1–PR6A 已交付事件、采集、独立 Agent 分析、版本化计划及工单会话交互；PR7 增加身份与部署权限边界，并已在当前环境完成账号、业务库迁移和受限运行角色配置，真实登录、Chat 只读查询及上下文采集通过。PR8 专用测试 namespace `k8sagentsystem` 与双副本测试 Deployment 已准备，沙箱、dry-run、审批和写执行仍待 PR8–PR11 实现；新环境工单全链路尚待复验，RAG 延期。最新进度见 [PR8 实施准备](docs/pr8-implementation-plan.md) 和 [交接说明](docs/agent-handoff.md)。下文旧 Agent 功能介绍描述早期 Chat Demo，当前运行入口与认证以 [PR7 交付记录](docs/pr7-acceptance.md) 为准。
 
 - 接手开发先读：[Agent 交接说明](docs/agent-handoff.md)，包含架构边界、代码入口、提交基线、验证记录和 PR5 前置条件。
 - 总体设计：[自愈 Agent 设计](docs/self-healing-agent-design.md)。

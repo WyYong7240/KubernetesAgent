@@ -1,10 +1,12 @@
 # Kubernetes 自检自愈 Agent：PR 实现计划
 
+2026-10-27 进度同步：PR7 已在当前环境完成账号初始化、业务库迁移至 `20261024_0010`、受限运行账号与 Checkpoint 切换，用户确认真实登录及 Chat 只读查询成功；真实上下文采集为 complete 且无错误。新环境的事件入库至候选展示全链路尚待复验。PR8 环境准备已归档至本地 `dev` 的 `9f79d4a`，专用 namespace 为 `k8sagentsystem`，测试 Deployment 两副本就绪；沙箱、dry-run validator、准入策略、校验报告及 UI 流程尚未实现。具体环境与剩余工作见 [PR8 实施准备](pr8-implementation-plan.md)。本轮未重跑历史 317 项全量回归，RAG 和 DAGGER 正式发送端继续延期。
+
 2026-10-24 PR7 更新：已实现本地单账号登录、角色及 cluster/namespace 范围授权、DAGGER 防重放、个人会话归属和审计保护。当前迁移 head 为 `20261024_0010`；部署步骤、验证及尚待启用事项见 [PR7 交付记录](pr7-acceptance.md)。PR8–PR12 待实施，RAG 继续延期。下文早期交付记录保留为历史事实。
 
 2026-10-24 实现更新：PR6A 已新增阶段门控、模式配置、工单 Chat 会话与多轮草案交互；实际交付范围和验收状态见 [PR6A 交付记录](pr6a-acceptance.md)。后续章节包含历史交付记录和目标设计，当前实现以交付记录为准；沙箱／dry-run、审批和执行仍未开放。
 
-> 更新日期：2026-10-24
+> 更新日期：2026-10-27
 >
 > 设计基线：[self-healing-agent-design.md](self-healing-agent-design.md)
 >
@@ -12,7 +14,7 @@
 
 2026-10-24 设计修订：新增 PR6A，补齐逐阶段人工控制与可从 Chat 访问的工单 Session；详见第 7.2 节及 [工单交互设计](work-order-interaction-design.md)。PR6A 基础交互已交付；后续验证能力不因 PR6A 完成而提前开放。此前 PR5／PR6 验收记录保留为历史交付事实。
 
-交接入口：[Agent 交接说明](agent-handoff.md)。当前本地 `dev` 已包含 PR5 的部分提交；PR4 验证记录见第 5.1 节，PR5 增量记录见第 6.1 节。
+交接入口：[Agent 交接说明](agent-handoff.md)。当前本地 `dev` 已包含 PR7 功能与 PR8 环境准备提交；PR4 验证记录见第 5.1 节，PR5 增量记录见第 6.1 节。
 
 2026-10-20 架构修订：上下文 Worker 只做故障上下文预填充与持久交接；诊断、规划与 Chat 由独立部署的 KubernetesAgent 服务提供，每张工单关联独立 Session。PR2 实现与验证记录见第 3.1 节；真实上下文预填充、Outbox 和独立 Agent Session/服务仍按 PR4/PR5 交付，不能将 PR1/PR2 验证视为已完成这些能力。
 
