@@ -2,18 +2,20 @@
 import { ref, onMounted, onUnmounted } from "vue";
 import AgentWorkspace from "./components/AgentWorkspace.vue";
 import WorkOrders from "./components/WorkOrders.vue";
+import OperationCatalog from "./components/OperationCatalog.vue";
 import AppIcon from "./components/AppIcon.vue";
 import LoginPanel from './components/LoginPanel.vue';
 import { auth, refreshIdentity, logout } from './auth';
 const logoutError = ref('');
 async function signOut() { try { await logout(); } catch(e) { logoutError.value = e.message; } }
 
-const view = ref(location.hash.startsWith("#/chat") ? "chat" : "orders");
+function currentView() { return location.hash.startsWith('#/operations') ? 'operations' : location.hash.startsWith('#/chat') ? 'chat' : 'orders'; }
+const view = ref(currentView());
 const orderHash = ref(
   location.hash.startsWith("#/orders") ? location.hash : "#/orders",
 );
 function syncView() {
-  view.value = location.hash.startsWith("#/chat") ? "chat" : "orders";
+  view.value = currentView();
 }
 onMounted(() => {
   refreshIdentity();
@@ -54,6 +56,7 @@ onUnmounted(() => {
             :size="15"
         /></a>
       </nav>
+      <a href="#/operations" :class="['nav-link', {selected:view === 'operations'}]" :aria-current="view === 'operations' ? 'page' : undefined"><AppIcon name="shield" />修复动作</a>
       <div class="nav-bottom">
         <div class="nav-note">
           <AppIcon name="layers" /><strong>从告警到行动</strong>
@@ -71,7 +74,7 @@ onUnmounted(() => {
         <div>
           <span>工作空间</span
           ><AppIcon name="chevron-right" :size="14" /><strong>{{
-            view === "orders" ? "故障工单" : "Agent 对话"
+            view === "orders" ? "故障工单" : view === 'operations' ? '修复动作' : "Agent 对话"
           }}</strong>
         </div>
         <span class="topbar-label"><AppIcon name="shield" :size="14" />{{ auth.user.user_id }}
@@ -85,6 +88,7 @@ onUnmounted(() => {
         @select="(id) => (orderHash = id ? `#/orders/${id}` : '#/orders')"
       />
       <div v-show="view === 'chat'" class="chat-pane"><AgentWorkspace :active="view === 'chat'" /></div>
+      <OperationCatalog v-if="view === 'operations'" />
     </div>
   </div>
 </template>

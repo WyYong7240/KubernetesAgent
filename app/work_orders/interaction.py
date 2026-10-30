@@ -73,6 +73,8 @@ async def refresh_context(session: AsyncSession, order_id: UUID, *, actor: str, 
         order = await service._get_work_order_for_update(order_id)
         if order.status not in {WorkOrderStatus.CONTEXT_READY, WorkOrderStatus.DIAGNOSED, WorkOrderStatus.PLAN_READY}:
             raise WorkOrderStateError("Context refresh is unavailable in the current stage.")
+        from app.validation.service import assert_no_validation
+        await assert_no_validation(session, order.id)
         busy = await session.scalar(select(AgentAnalysisRequest.id).where(
             AgentAnalysisRequest.work_order_id == order.id,
             AgentAnalysisRequest.status.in_([AnalysisRequestStatus.PENDING, AnalysisRequestStatus.SUBMITTED])))

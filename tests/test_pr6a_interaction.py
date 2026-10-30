@@ -107,7 +107,8 @@ async def test_discussion_preserves_generation_and_replay_is_idempotent(database
     assert [m["sequence"] for m in earlier["messages"]] == [1,2,3]
     directory = (await client.get("/api/v1/work-order-sessions")).json()
     assert directory["items"][0]["id"] == str(order_id)
-    assert (await client.post(f"/api/v1/work-orders/{order_id}/plans/{uuid4()}/validate")).status_code == 501
+    # PR8 replaced the placeholder with a version-bound submission contract.
+    assert (await client.post(f"/api/v1/work-orders/{order_id}/plans/{uuid4()}/validate")).status_code == 422
 
 
 async def test_policy_precedence_and_append_only_revisions(database, stack):

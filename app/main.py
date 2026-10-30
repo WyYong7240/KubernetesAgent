@@ -20,6 +20,8 @@ def create_app(settings: Settings | None = None, *, security: SecuritySettings |
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         security.validate()
+        from app.operations.policy import load_policy
+        load_policy()
         if security.mode == "local" and not runtime_settings.database_url:
             raise ValueError("DATABASE_URL is required for authenticated deployment")
         app.state.settings = runtime_settings
@@ -50,6 +52,8 @@ def create_app(settings: Settings | None = None, *, security: SecuritySettings |
     app.include_router(auth_router)
     from app.api.interaction import router as interaction_router
     app.include_router(interaction_router)
+    from app.api.operations import router as operations_router
+    app.include_router(operations_router)
     app.add_middleware(SecurityMiddleware, config=security)
     if runtime_settings.cors_origins:
         app.add_middleware(

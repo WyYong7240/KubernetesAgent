@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily PR8 validator server certificate renewal check
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=30m
+Persistent=true
+Unit=pr8-validator-tls-renew.service
+
+[Install]
+WantedBy=timers.target

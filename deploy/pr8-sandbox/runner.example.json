@@ -1,0 +1,11 @@
+{
+  "listen": "127.0.0.1",
+  "port": 9443,
+  "cluster_id": "REPLACE_WITH_CONTROL_PLANE_CLUSTER_ID",
+  "namespaces": ["k8sagentsystem"],
+  "image": "REPLACE_WITH_LOCAL_IMAGE_REFERENCE@sha256:REPLACE_WITH_DIGEST",
+  "database": "/var/lib/pr8-sandbox/jobs.sqlite3",
+  "tls_cert": "/etc/pr8-sandbox/server.crt",
+  "tls_key": "/etc/pr8-sandbox/server.key",
+  "client_ca": "/etc/pr8-sandbox/client-ca.crt"
+}

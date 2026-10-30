@@ -6,13 +6,14 @@ import { controlRequest } from '../api';
 import { statusLabel, formatTime } from '../workOrders';
 import { can } from '../auth';
 import WorkflowControls from './WorkflowControls.vue';
+import ValidationPanel from './ValidationPanel.vue';
 const props = defineProps({orderId:String, active:Boolean});
 const order = ref(null), session = ref(null), error = ref(''), sending = ref(false), text = ref('');
 const pending = ref(null), older = ref([]), loadingOlder = ref(false), pane = ref(null);
 let timer, generation = 0, loading = false;
 const messages = computed(() => [...older.value, ...(session.value?.messages || [])].filter((v,i,all) => all.findIndex(x=>x.sequence === v.sequence) === i).sort((a,b)=>a.sequence-b.sequence));
 const activeTurn = computed(() => ['PENDING','SUBMITTED'].includes(order.value?.analysis_request?.status));
-const canSend = computed(() => can('operator') && ['DIAGNOSED','PLAN_READY'].includes(order.value?.status) && !activeTurn.value && !sending.value);
+const canSend = computed(() => can('operator') && ['DIAGNOSED','PLAN_READY','SANDBOX_PASSED','DRY_RUN_PASSED'].includes(order.value?.status) && !activeTurn.value && !sending.value);
 const render = value => DOMPurify.sanitize(marked.parse(value || ''));
 async function load() {
   if (!props.orderId || loading) return;
@@ -72,7 +73,8 @@ onUnmounted(()=>{generation++;clearInterval(timer);});
     <article v-for="m in messages" :key="m.sequence" :class="['message',m.role]"><div class="message-meta">{{({user:'你',assistant:'KubernetesAgent',system:'上下文',tool:'工具'})[m.role] || m.role}} · {{formatTime(m.created_at)}} <small v-if="m.run_id">Run {{m.run_id.slice(0,8)}}</small></div><div class="markdown" v-html="render(m.content)"></div></article>
     <div class="run-state" v-if="activeTurn">Agent 任务{{order.analysis_request.status === 'PENDING' ? '待提交／排队中' : '执行中'}}，可以离开页面后再返回。</div>
     <div v-if="session?.runs?.length" class="runs"><details><summary>最近运行记录（{{session.runs.length}}）</summary><p v-for="r in session.runs" :key="r.run_id">{{r.run_id.slice(0,8)}} · {{r.status}} · {{r.error_code || '上下文 v'+r.context_version}}</p></details></div>
-    <div v-if="session?.command_plans?.length" class="plans"><h3>自愈草案与静态审查</h3><article v-for="plan in session.command_plans" :key="plan.id" class="plan"><strong>v{{plan.version}} · {{plan.current ? '当前分析' : '历史'}} · {{plan.accepted ? '静态通过' : '静态拒绝'}}</strong><pre>{{plan.payload.display_command || plan.payload.candidate?.display_command || JSON.stringify(plan.payload, null, 2)}}</pre><details><summary>候选详情与拒绝原因</summary><pre>{{JSON.stringify(plan.payload,null,2)}}</pre></details><button disabled title="沙箱与真实 dry-run 待 PR8 实现">提交此版本校验 · 待 PR8 接入</button></article></div>
+    <div v-if="session?.command_plans?.length" class="plans"><h3>自愈草案与静态审查</h3><article v-for="plan in session.command_plans" :key="plan.id" class="plan"><strong>v{{plan.version}} · {{plan.current ? '当前分析' : '历史'}} · {{plan.accepted ? '静态通过' : '静态拒绝'}}</strong><pre>{{plan.payload.display_command || plan.payload.candidate?.display_command || JSON.stringify(plan.payload, null, 2)}}</pre><details><summary>候选详情与拒绝原因</summary><pre>{{JSON.stringify(plan.payload,null,2)}}</pre></details></article></div>
+    <ValidationPanel v-if="order" :order="order" :plans="order.command_plans || []" @changed="load" />
   </div>
   <footer v-if="can('operator')"><button v-if="order?.status === 'CONTEXT_READY' && !activeTurn" @click="send('plan',true)" :disabled="sending">开始分析并生成首版草案</button>
     <p>讨论与新版草案保留在本工单会话中。生成草案不会自动提交后续校验。</p>

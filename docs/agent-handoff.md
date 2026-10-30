@@ -1,5 +1,19 @@
 # KubernetesAgent 开发交接说明
 
+2026-10-30 代码收尾后先读 [PR8 代码与真实接入验收](pr8-code-acceptance-20261030.md)：adapter/Worker 已接入，扩容/重启在隔离真实工单到达 DRY_RUN_PASSED；正式业务库迁移/授权、部署配置和正式浏览器复验待完成。下列“adapter 尚未实现”为先前进度。
+
+## 2026-10-30 PR8 最新交接入口
+
+**新会话先读 [PR8 当前进度与后续任务](pr8-handoff-20261030.md)。** 沙箱、正式 dry-run 准入、独立 validator、同 Pod Token 轮换、续期 timer、独立账本恢复及固定 NodePort 已部署验收；Windows 带证书 LAN 访问也已实测通过。控制面远程 adapter 仍未实现，Worker CLI 默认 UnavailableAdapter，真实工单/UI 尚未接通，PR8 整体未完成。
+
+下一项为两个 HTTPS adapter、Worker 固定配置和超时/租约接入，再核对数据库部署并联调到 DRY_RUN_PASSED。严格 Windows 无证书告警、非 LAN 阻断及真实叶证书重签热加载仍待分别补验，不能将 EOF 算作拒绝通过。当前为 `dev` / HEAD `6f20994`，大量 PR8 改动尚未提交；接手须继续同一工作区。下列早期“外部环境尚未实现/部署”及旧基线描述仅为历史记录，以新交接快照及代码为准。
+
+2026-10-28 PR8-A 已实现：见 [动作注册表、策略与版本绑定](pr8a-operations.md)。静态策略与 dry-run 共用注册动作；策略可通过管理员 UI 编辑、校验、导出草稿，经部署应用。旧版候选/验证不得补写新绑定，须重新生成；本轮没有新数据库列。下一步推进 PR8-B，当前代码尚未部署，也未启用写执行。
+
+2026-10-28 已确认方案：后续开发先读 [自愈工作流具体实现方案](self-healing-workflow-implementation-design.md)。用户已同意总体流程；本文档将其细化为动作注册表、版本化策略、精确审批、受限执行/对账、健康验证与有限补偿，并列出 PR8-A/B、PR9–PR11 任务。该方案尚未实现；接手从 PR8-A 开始，继续复用现有控制面，外部 Linux/Kubernetes 支持到位后再推进真实接入。
+
+2026-10-27 PR8 代码更新：控制面已新增持久校验任务、不可变报告、租约恢复与迟到结果隔离、候选提交/阶段启动/撤回 API、人工/自动门控及 UI。迁移 head 为 `20261027_0011`，未应用到现有业务库。Linux 沙箱与 Kubernetes dry-run 实现待用户后续提供；默认适配器明确返回不可用。接手先读 [PR8 控制面实现与接入契约](pr8-control-plane.md)，以下“尚未实现”描述是本轮之前的历史准备记录。
+
 2026-10-27 最新进展：本机 PR7 账号、服务器业务库迁移、独立运行账号及 Checkpoint 已配置，工作台真实登录、Chat 的 MCP 查询和上下文采集通过。PR8 专用测试范围为 `k8sagentsystem`，`pr8-test-web` 两副本就绪；`social-network` 保留已有只读诊断。集群实际为 Kubernetes `v1.30.1`，服务器 Ubuntu 22.04.5、nerdctl/containerd 已核实。沙箱、受限 dry-run validator 及准入保护尚未实现或部署，详见 [PR8 实施准备](pr8-implementation-plan.md)。
 
 当前代码基线：本地 `dev` 已归档至 `9f79d4a`（环境准备与测试清单），PR7 功能提交为 `8021a85`，均未在本轮推送。PR7 历史全量回归 **317 passed**，本轮未重跑全量回归；本轮验证为运行账号权限、真实登录/Chat 与真实只读采集。工单事件到候选的新环境完整链路尚待复验，DAGGER 正式发送端待建设。下一开发阶段为 PR8，不需要用户先自行搭建完整沙箱或设计准入规则。

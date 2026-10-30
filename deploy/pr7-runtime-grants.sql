@@ -14,6 +14,13 @@ REVOKE ALL ON :"schema_name".alembic_version FROM :"runtime_role";
 REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON
     :"schema_name".audit_events, :"schema_name".security_events,
     :"schema_name".command_plans, :"schema_name".workflow_policies FROM :"runtime_role";
+-- Preserve PR8 append-only guarantees if this script is reapplied after PR8.
+SELECT format('REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON %I.validation_reports FROM %I', :'schema_name', :'runtime_role')
+WHERE to_regclass(format('%I.validation_reports', :'schema_name')) IS NOT NULL \gexec
+SELECT format('REVOKE DELETE, TRUNCATE, REFERENCES, TRIGGER ON %I.validation_requests FROM %I', :'schema_name', :'runtime_role')
+WHERE to_regclass(format('%I.validation_requests', :'schema_name')) IS NOT NULL \gexec
 COMMIT;
+-- On PR8 schemas, also run deploy/pr8-runtime-grants.sql immediately afterwards
+-- before restarting application processes (the broad grant above includes new tables).
 -- No ownership transfers or role memberships are granted. The application startup
 -- check rejects owners, role inheritance bypasses, superusers and audit mutation rights.

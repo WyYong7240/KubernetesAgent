@@ -12,6 +12,7 @@ from app.models.api import FaultScope
 from app.models.enums import AnalysisRequestStatus, AuditEventType, WorkOrderStatus
 from app.work_orders.service import WorkOrderNotFoundError, WorkOrderService, WorkOrderStateError
 from app.security.identity import order_scope_condition
+from app.work_orders.transitions import DISCUSSION_STATUSES
 
 
 @asynccontextmanager
@@ -54,10 +55,16 @@ async def request_reanalysis(
                 if existing.work_order_id != order.id or existing.input_payload.get("task_type") != task_type or next((v.get("content") for v in reversed(existing.input_payload.get("supplementary_inputs", [])) if v.get("role") == "user"), None) != next((v.get("content") for v in reversed(expected) if v.get("role") == "user"), None):
                     raise WorkOrderStateError("Request ID was already used for different input.")
                 return order
-        if order.status not in ({WorkOrderStatus.CONTEXT_READY, WorkOrderStatus.DIAGNOSED, WorkOrderStatus.PLAN_READY} if allow_initial else {WorkOrderStatus.DIAGNOSED, WorkOrderStatus.PLAN_READY}):
+        allowed = DISCUSSION_STATUSES if task_type == "discussion" else (
+            {WorkOrderStatus.CONTEXT_READY, WorkOrderStatus.DIAGNOSED, WorkOrderStatus.PLAN_READY} if allow_initial
+            else {WorkOrderStatus.DIAGNOSED, WorkOrderStatus.PLAN_READY})
+        if order.status not in allowed:
             raise WorkOrderStateError(
                 f"Re-analysis is only allowed in status DIAGNOSED or PLAN_READY, not {order.status}."
             )
+        if task_type != "discussion":
+            from app.validation.service import assert_no_validation
+            await assert_no_validation(session, order.id)
         busy = await session.scalar(select(AgentAnalysisRequest).where(
             AgentAnalysisRequest.work_order_id == order.id,
             AgentAnalysisRequest.status.in_([AnalysisRequestStatus.PENDING, AnalysisRequestStatus.SUBMITTED])))

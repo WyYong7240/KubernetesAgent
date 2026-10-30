@@ -1,0 +1,33 @@
+# Temporary installation lock. Keep this bound until the permanent guardrails
+# have been installed and checked. It denies even dry-run mutations.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: pr8-validator-bootstrap-lock
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+      - apiGroups: ["*"]
+        apiVersions: ["*"]
+        operations: ["*"]
+        resources: ["*/*"]
+        scope: "*"
+  matchConditions:
+    - name: exact-validator-identity
+      expression: >-
+        request.userInfo.username ==
+        'system:serviceaccount:k8sagentsystem:pr8-dry-run-validator'
+  validations:
+    - expression: "false"
+      message: "PR8_BOOTSTRAP_LOCK: validator mutations remain disabled during installation"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: pr8-validator-bootstrap-lock
+spec:
+  policyName: pr8-validator-bootstrap-lock
+  validationActions: [Deny]

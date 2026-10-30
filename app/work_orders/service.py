@@ -242,6 +242,8 @@ class WorkOrderService:
             except InvalidStateTransition as error:
                 raise WorkOrderStateError(str(error)) from error
             if target is WorkOrderStatus.CANCELED:
+                from app.validation.service import invalidate
+                await invalidate(self.session, work_order.id, code="work_order_canceled")
                 self.clear_context_lease(work_order)
                 work_order.next_run_at = None
                 # A handover intent that was never dispatched must not reach the Agent service,
@@ -286,6 +288,8 @@ class WorkOrderService:
                 work_order.next_run_at = await self._database_now()
                 self.clear_context_lease(work_order)
             if increment_attempt:
+                from app.validation.service import invalidate
+                await invalidate(self.session, work_order.id, code="superseded_by_retry")
                 work_order.attempt_count += 1
                 work_order.auto_retry_count = 0
                 work_order.analysis_generation += 1

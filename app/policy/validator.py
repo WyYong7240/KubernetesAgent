@@ -7,7 +7,10 @@ from app.policy.capabilities import PlanCapabilities
 from app.policy.parser import CommandParseError, MAX_REPLICAS, parse_command
 from app.policy.schemas import CommandPlanDraft, CommandSpec, canonical_plan_hash, plan_intent_for
 
-POLICY_VERSION = "pr6-1"
+from app.operations.registry import check_operation, resolve
+from app.operations.policy import OperationPolicy, STATIC_POLICY_VERSION
+
+POLICY_VERSION = STATIC_POLICY_VERSION
 
 
 @dataclass(frozen=True, slots=True)
@@ -17,6 +20,8 @@ class ScopePolicy:
     max_scale_increment: int = 5
     max_snapshot_age_seconds: int = 900
     capabilities: PlanCapabilities = field(default_factory=PlanCapabilities)
+    operation_policy: OperationPolicy | None = None
+    cluster_id: str | None = None
 
     def __post_init__(self):
         if not self.allowed_namespaces or not 1 <= self.max_replicas <= MAX_REPLICAS:
@@ -90,6 +95,19 @@ def validate_plan(draft: CommandPlanDraft, *, scope: ScopePolicy, facts: TargetF
         return outcome()
 
     risk = "medium"
+    max_replicas, max_increment = scope.max_replicas, scope.max_scale_increment
+    try:
+        op = resolve(normalized)
+        risk = op.risk_floor
+        if scope.operation_policy:
+            policy = scope.operation_policy
+            if not policy.permits(scope.cluster_id, normalized.namespace, op.operation_id):
+                reasons.append("operation_policy_denied")
+            rule = policy.rule(op.operation_id)
+            max_replicas = min(max_replicas, rule.max_replicas)
+            max_increment = min(max_increment, rule.max_increment)
+    except ValueError:
+        reasons.append("unsupported_change")
     if (facts.kind, facts.name) != (normalized.resource_kind, normalized.resource_name):
         reasons.append("target_mismatch")
     if not facts.uid or not facts.resource_version:
@@ -122,38 +140,7 @@ def validate_plan(draft: CommandPlanDraft, *, scope: ScopePolicy, facts: TargetF
     if any(v.threshold < 0 or (v.metric in {"pod_ready_ratio", "error_rate"} and v.threshold > 1)
            for v in draft.verification):
         reasons.append("verification_threshold_invalid")
-    required_replicas = normalized.arguments.get("replicas") if normalized.subcommand == "scale" else facts.replicas
-    if required_replicas is not None and not any(
-        v.metric == "deployment_available_replicas" and v.operator in {">=", "=="}
-        and v.threshold == required_replicas for v in draft.verification
-    ):
-        reasons.append("workload_readiness_verification_required")
-    if normalized.subcommand == "scale":
-        desired = normalized.arguments.get("replicas")
-        if facts.hpa_enabled is True:
-            reasons.append("hpa_managed")
-        if facts.replicas is None or facts.replicas < 1:
-            reasons.append("replica_snapshot_required")
-        elif type(desired) is not int or not facts.replicas < desired <= min(scope.max_replicas, facts.replicas + scope.max_scale_increment):
-            reasons.append("scale_up_bounds_exceeded")
-        expected = (CommandSpec(subcommand="scale", namespace=facts.namespace, resource_kind="Deployment",
-                                resource_name=facts.name, arguments={"replicas": facts.replicas})
-                    if type(facts.replicas) is int else None)
-        if not draft.rollback or draft.rollback.command_spec != expected:
-            reasons.append("rollback_mismatch")
-        if draft.failure_action != "restore_replicas":
-            reasons.append("scale_compensation_required")
-    elif normalized.subcommand == "restart":
-        if facts.deployment_strategy != "RollingUpdate" or facts.paused is not False:
-            reasons.append("restart_requires_active_rolling_update")
-        if facts.pdb_disruptions_allowed is not None and facts.pdb_disruptions_allowed <= 0:
-            reasons.append("pdb_blocks_restart")
-        if not facts.replicas or facts.replicas < 2:
-            reasons.append("restart_requires_multiple_replicas")
-        if draft.rollback is not None or draft.failure_action != "escalate_manual":
-            reasons.append("restart_requires_manual_escalation")
-    else:
-        reasons.append("unsupported_change")
+    reasons.extend(check_operation(draft, facts, max_replicas=max_replicas, max_increment=max_increment))
     if draft.risk_level == "high":
         risk = "high"
     return outcome()

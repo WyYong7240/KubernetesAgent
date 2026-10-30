@@ -279,9 +279,11 @@ async def test_unexpected_handler_errors_are_bounded_without_persisting_exceptio
 
 async def test_maximum_processing_timeout_is_durable_despite_heartbeats(database):
     order_id, pool = await seed(database)
-    settings = replace(FAST, lease_seconds=0.15, heartbeat_seconds=0.025, max_processing_seconds=0.25, max_auto_retries=0)
+    # Allow real LAN database renewal round trips while keeping the processing
+    # deadline finite and longer than one lease, so heartbeats cannot extend it.
+    settings = replace(FAST, lease_seconds=1.5, heartbeat_seconds=0.05, max_processing_seconds=2.5, max_auto_retries=0)
     worker = ContextWorker(database[0], owner="worker-a", handler=DemoHandler("timeout"), queue_name=pool, settings=settings)
-    await asyncio.wait_for(worker.run_once(), timeout=3)
+    await asyncio.wait_for(worker.run_once(), timeout=8)
     await worker.queue.recover_expired()
     final = await stored(database, order_id)
     assert final.status is WorkOrderStatus.FAILED
@@ -395,13 +397,18 @@ async def test_graceful_shutdown_finishes_or_requeues_inflight_work(database, fi
                 return DemoResult()
             await asyncio.Event().wait()
 
-    settings = replace(FAST, shutdown_seconds=0.3 if finish_within_grace else 0.03)
+    # Successful completion includes several real database round trips. Keep its
+    # lease/deadline/grace above LAN latency; the short cancellation branch still
+    # exercises grace expiry without waiting for the handler to finish.
+    settings = replace(FAST, lease_seconds=5 if finish_within_grace else FAST.lease_seconds,
+        max_processing_seconds=8 if finish_within_grace else FAST.max_processing_seconds,
+        shutdown_seconds=3 if finish_within_grace else 0.03)
     worker = ContextWorker(database[0], owner="worker-a", handler=ShutdownHandler(), queue_name=pool, settings=settings)
     stop = asyncio.Event()
     task = asyncio.create_task(worker.run(stop))
     await asyncio.wait_for(entered.wait(), 2)
     stop.set()
-    await asyncio.wait_for(task, 3)
+    await asyncio.wait_for(task, 8 if finish_within_grace else 3)
     final = await stored(database, order_id)
     assert final.lease_owner is None
     if finish_within_grace:

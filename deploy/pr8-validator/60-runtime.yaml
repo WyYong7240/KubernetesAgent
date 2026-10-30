@@ -1,0 +1,157 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pr8-validator-config
+  namespace: k8sagentsystem
+data:
+  config.json: |
+    {
+      "cluster_id": "cluster-192-168-3-221",
+      "api_server": "https://kubernetes.default.svc:443",
+      "api_ca": "/var/run/pr8-kubernetes/ca.crt",
+      "token_file": "/var/run/pr8-kubernetes/token",
+      "policy_file": "/etc/pr8-validator/policy.json",
+      "guard_directory": "/opt/pr8/guards",
+      "database": "/var/lib/pr8-validator/jobs.sqlite3",
+      "tls_cert": "/var/run/pr8-tls/tls.crt",
+      "tls_key": "/var/run/pr8-tls/tls.key",
+      "client_ca": "/var/run/pr8-tls/client-ca.crt"
+    }
+  # MUST equal the control plane's trusted operation policy, including its digest.
+  # This default matches load_policy's built-in policy for this cluster/namespace.
+  policy.json: |
+    {
+      "schema_version": 1,
+      "policy_version": "pr8-default-v1",
+      "cluster_ids": ["cluster-192-168-3-221"],
+      "namespaces": ["k8sagentsystem"],
+      "scale_up": {"enabled": true, "max_replicas": 50, "max_increment": 5},
+      "restart": {"enabled": true, "max_replicas": 50, "max_increment": 5},
+      "execution_enabled": false
+    }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pr8-validator-ledger
+  namespace: k8sagentsystem
+spec:
+  # Requires a default StorageClass; choose one explicitly before deploying if absent.
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pr8-dry-run-validator
+  namespace: k8sagentsystem
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pr8-dry-run-validator
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pr8-dry-run-validator
+    spec:
+      serviceAccountName: pr8-dry-run-validator
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: validator
+          # Render with prepare.py; never deploy a mutable tag or this placeholder.
+          image: PR8_VALIDATOR_IMAGE_BY_DIGEST
+          imagePullPolicy: IfNotPresent
+          args: [--config, /etc/pr8-validator/config.json]
+          ports:
+            - name: mtls
+              containerPort: 9444
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 256Mi
+          startupProbe:
+            tcpSocket:
+              port: mtls
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            exec:
+              command: [/usr/local/bin/python, -m, server.pr8_validator.service, --ready]
+            periodSeconds: 15
+            timeoutSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: mtls
+            periodSeconds: 10
+            failureThreshold: 6
+          volumeMounts:
+            - name: config
+              mountPath: /etc/pr8-validator
+              readOnly: true
+            - name: credentials
+              mountPath: /var/run/pr8-kubernetes
+              readOnly: true
+            - name: tls
+              mountPath: /var/run/pr8-tls
+              readOnly: true
+            - name: ledger
+              mountPath: /var/lib/pr8-validator
+      volumes:
+        - name: config
+          configMap:
+            name: pr8-validator-config
+        - name: tls
+          secret:
+            secretName: pr8-validator-tls
+            defaultMode: 0440
+        - name: ledger
+          persistentVolumeClaim:
+            claimName: pr8-validator-ledger
+        - name: credentials
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  # Omit audience: use the API server's default audience, not a guessed value.
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pr8-dry-run-validator
+  namespace: k8sagentsystem
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: pr8-dry-run-validator
+  ports:
+    - name: mtls
+      port: 9444
+      targetPort: mtls

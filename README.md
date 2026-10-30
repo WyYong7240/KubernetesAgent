@@ -6,6 +6,12 @@ PR7 已实现本地单账号登录、角色和范围授权、DAGGER 签名接入
 
 ## 项目状态与交接入口
 
+2026-10-30 PR8 代码收尾：远程 mTLS adapter、Worker 配置与恢复语义已完成；扩容/重启在隔离 PostgreSQL/API 工单经真实服务达到 DRY_RUN_PASSED，目标未变。正式业务库迁移/授权、部署配置及浏览器复验待完成。见 [PR8 接入验收与启用步骤](docs/pr8-code-acceptance-20261030.md)；下文保留较早历史状态。
+
+2026-10-28 PR8-A：已增加固定动作注册表、严格 JSON 策略、动作/策略版本绑定，以及侧栏“修复动作”的目录和管理员策略草稿校验/导出。启用方式与旧数据处理见 [PR8-A 说明](docs/pr8a-operations.md)。尚未部署，真实沙箱与集群 dry-run 待 PR8-B 接入，实际执行保持关闭。
+
+2026-10-27 PR8 代码进展：已实现候选校验任务、版本绑定、报告、后台 Worker、阶段 API/UI 和扩容/重启 dry-run 请求构造。Linux 沙箱与 Kubernetes validator 尚待接入，默认适配器返回不可用；未部署到现有业务环境，也未开放审批或实际修复。迁移与接入说明见 [PR8 控制面实现](docs/pr8-control-plane.md)。以下段落保留本轮开发前的环境快照。
+
 截至 2026-10-27，PR1–PR6A 已交付事件、采集、独立 Agent 分析、版本化计划及工单会话交互；PR7 增加身份与部署权限边界，并已在当前环境完成账号、业务库迁移和受限运行角色配置，真实登录、Chat 只读查询及上下文采集通过。PR8 专用测试 namespace `k8sagentsystem` 与双副本测试 Deployment 已准备，沙箱、dry-run、审批和写执行仍待 PR8–PR11 实现；新环境工单全链路尚待复验，RAG 延期。最新进度见 [PR8 实施准备](docs/pr8-implementation-plan.md) 和 [交接说明](docs/agent-handoff.md)。下文旧 Agent 功能介绍描述早期 Chat Demo，当前运行入口与认证以 [PR7 交付记录](docs/pr7-acceptance.md) 为准。
 
 - 接手开发先读：[Agent 交接说明](docs/agent-handoff.md)，包含架构边界、代码入口、提交基线、验证记录和 PR5 前置条件。

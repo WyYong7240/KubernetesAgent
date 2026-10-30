@@ -11,6 +11,7 @@ dependencies = [
     "alembic>=1.14,<2",
     "asyncpg>=0.30,<1",
     "fastapi>=0.115,<1",
+    "httpx>=0.27,<1",
     "langchain-core>=1.2,<2",
     "langchain-openai>=1.1,<2",
     "langgraph>=1.1,<2",
@@ -25,7 +26,6 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "aiosqlite>=0.20,<1",
-    "httpx>=0.27,<1",
     "pytest>=8,<9",
     "pytest-asyncio>=0.24,<1",
 ]

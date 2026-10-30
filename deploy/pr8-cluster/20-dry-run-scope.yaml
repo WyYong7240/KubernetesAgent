@@ -1,0 +1,45 @@
+# Namespace-wide targets for reviewed operations; independent of object labels.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: pr8-validator-dry-run-scope
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+      - apiGroups: ["*"]
+        apiVersions: ["*"]
+        operations: ["*"]
+        resources: ["*/*"]
+        scope: "*"
+  matchConditions:
+    - name: exact-validator-identity
+      expression: >-
+        request.userInfo.username ==
+        'system:serviceaccount:k8sagentsystem:pr8-dry-run-validator'
+  validations:
+    # AdmissionRequest optional JSON fields may be omitted. Missing dryRun or
+    # namespace must deny; missing subResource denotes the main resource.
+    - expression: "has(request.dryRun) && request.dryRun == true"
+      message: "PR8_DRY_RUN_REQUIRED: validator may only submit server dry-run mutations"
+      reason: Forbidden
+    - expression: >-
+        request.operation == 'UPDATE' &&
+        has(request.resource.group) &&
+        request.resource.group == 'apps' &&
+        request.resource.version == 'v1' &&
+        request.resource.resource == 'deployments' &&
+        (!has(request.subResource) || request.subResource == '') &&
+        has(request.namespace) &&
+        request.namespace == 'k8sagentsystem'
+      message: "PR8_TARGET_SCOPE: only Deployment main resources in k8sagentsystem are allowed"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: pr8-validator-dry-run-scope
+spec:
+  policyName: pr8-validator-dry-run-scope
+  validationActions: [Deny]

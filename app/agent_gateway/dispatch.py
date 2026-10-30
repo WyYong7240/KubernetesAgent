@@ -27,6 +27,7 @@ from app.core.config import PROJECT_ROOT
 from app.db.models import AgentAnalysisRequest, FaultContext, WorkOrder
 from app.models.enums import AnalysisRequestStatus, AuditEventType, WorkOrderStatus
 from app.work_orders.service import WorkOrderService
+from app.work_orders.transitions import DISCUSSION_STATUSES
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,7 +201,7 @@ class AnalysisDispatcher:
         return (
             order.analysis_generation == claim.analysis_generation
             and latest_version == claim.context_version
-            and (order.status in {WorkOrderStatus.DIAGNOSED, WorkOrderStatus.PLAN_READY} if claim.input_payload.get("task_type") == "discussion" else order.status is WorkOrderStatus.CONTEXT_READY)
+            and (order.status in DISCUSSION_STATUSES if claim.input_payload.get("task_type") == "discussion" else order.status is WorkOrderStatus.CONTEXT_READY)
         )
 
     async def _finalize_submitted(self, claim: OutboxClaim, session_id: str) -> bool:
@@ -407,7 +408,7 @@ class AnalysisDispatcher:
             binding_ok = binding_ok and str(snapshot.session_id) == row.agent_session_id
             stale = (
                 order.analysis_generation != claim.analysis_generation
-                or (order.status not in {WorkOrderStatus.DIAGNOSED, WorkOrderStatus.PLAN_READY} if claim.input_payload.get("task_type") == "discussion" else order.status is not WorkOrderStatus.DIAGNOSING)
+                or (order.status not in DISCUSSION_STATUSES if claim.input_payload.get("task_type") == "discussion" else order.status is not WorkOrderStatus.DIAGNOSING)
             )
             if stale or not binding_ok:
                 row.status = AnalysisRequestStatus.FAILED

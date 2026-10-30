@@ -417,3 +417,53 @@ class WorkflowPolicy(Base):
     actor_id: Mapped[str] = mapped_column(String(128), nullable=False)
     reason: Mapped[str] = mapped_column(String(1000), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class ValidationRequest(Base):
+    """Durable validation workflow. Binding is immutable; queue state is mutable."""
+    __tablename__ = "validation_requests"
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    request_key: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, unique=True)
+    work_order_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("work_orders.id", ondelete="RESTRICT"), nullable=False)
+    plan_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("command_plans.id", ondelete="RESTRICT"), nullable=False)
+    binding: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    actor_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    reason: Mapped[str] = mapped_column(String(1000), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    stage: Mapped[str] = mapped_column(String(16), nullable=False)
+    human_requested: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    control_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    start_key: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    lease_token: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    __table_args__ = (
+        CheckConstraint("stage IN ('sandbox', 'dry_run')", name="ck_validation_stage"),
+        CheckConstraint("status IN ('QUEUED','RUNNING','WAITING_DRY_RUN','BLOCKED','FAILED','PASSED','WITHDRAWN','EXPIRED')", name="ck_validation_status"),
+        CheckConstraint("attempts >= 0 AND control_revision >= 1", name="ck_validation_counts"),
+        Index("ix_validation_queue", "status", "created_at"),
+        Index("uq_validation_active_order", "work_order_id", unique=True,
+              postgresql_where=text("status NOT IN ('WITHDRAWN','EXPIRED')"),
+              sqlite_where=text("status NOT IN ('WITHDRAWN','EXPIRED')")),
+    )
+
+
+class ValidationReport(Base):
+    """Append-only evidence, never a mutable success flag on a plan."""
+    __tablename__ = "validation_reports"
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    validation_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("validation_requests.id", ondelete="RESTRICT"), nullable=False)
+    attempt: Mapped[int] = mapped_column(Integer, nullable=False)
+    stage: Mapped[str] = mapped_column(String(16), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    __table_args__ = (
+        UniqueConstraint("validation_id", "attempt", name="uq_validation_report_attempt"),
+        CheckConstraint("attempt >= 1", name="ck_validation_report_attempt"),
+        CheckConstraint("stage IN ('sandbox','dry_run')", name="ck_validation_report_stage"),
+        CheckConstraint("outcome IN ('passed','failed','unavailable')", name="ck_validation_report_outcome"),
+    )

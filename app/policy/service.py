@@ -14,6 +14,7 @@ from app.context.redaction import redact_context_value
 from app.db.models import AgentAnalysisRequest, CommandPlan, WorkOrder
 from app.models.enums import AuditEventType, WorkOrderStatus
 from app.policy.schemas import CommandPlanDraft
+from app.operations.policy import load_policy, operation_binding
 from app.policy.validator import POLICY_VERSION, ScopePolicy, TargetFacts, validate_plan
 from app.work_orders.service import WorkOrderService
 
@@ -56,7 +57,8 @@ async def import_plans(session, order: WorkOrder, request: AgentAnalysisRequest,
     authorized = envelope.get("authorized_scope") or {}
     configured = (config.cluster_id == authorized.get("cluster") and facts.namespace == authorized.get("namespace")
                   and config.namespace_allowed(facts.namespace))
-    scope = ScopePolicy(frozenset(config.allowed_namespaces)) if config.allowed_namespaces else None
+    policy = load_policy(config)
+    scope = ScopePolicy(frozenset(config.allowed_namespaces), operation_policy=policy, cluster_id=config.cluster_id) if config.allowed_namespaces else None
     version = await session.scalar(select(func.coalesce(func.max(CommandPlan.version), 0)).where(CommandPlan.work_order_id == order.id))
     accepted_changes = 0
     rejected_changes = 0
@@ -109,10 +111,18 @@ async def import_plans(session, order: WorkOrder, request: AgentAnalysisRequest,
         # input binding. Display formatting/rationale do not change authorization.
         canonical_candidate = draft.model_dump(mode="json") if draft else candidate
         review = {k: v for k, v in canonical_candidate.items() if k not in {"display_command", "rationale"}}
+        operation = None
+        if draft and intent == "change":
+            try:
+                operation = operation_binding(draft.command_spec, policy)
+            except ValueError:
+                pass
         digest = canonical_hash({"candidate": review, "normalized": normalized, "risk": risk, "binding": binding,
-                                 "policy_version": POLICY_VERSION, "capability_version": scope.capabilities.version if scope else None})
+                                 "policy_version": POLICY_VERSION, "capability_version": scope.capabilities.version if scope else None,
+                                 "operation_binding": operation})
         payload = redact_context_value({"candidate": candidate, "normalized": normalized, "binding": binding,
                    "risk_level": risk, "reasons": list(dict.fromkeys(reasons)), "policy_version": POLICY_VERSION,
+                   "operation_binding": operation,
                    "capability_version": scope.capabilities.version if scope else None,
                    "route": scope.capabilities.route(draft.command_spec) if accepted and scope else "UNAVAILABLE",
                    "execution_enabled": False, "validated_at": now.isoformat(),

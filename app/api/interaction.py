@@ -28,7 +28,7 @@ def local_only(request: Request):
 
 
 class ControlRequest(WorkOrderActionRequest):
-    automation_mode: Literal["manual_only", "auto_triage"]
+    automation_mode: Literal["manual_only", "auto_triage", "auto_validate"]
     control_mode: Literal["manual", "automatic"]
     control_revision: int = Field(ge=1)
 
@@ -191,9 +191,74 @@ async def session_directory(page: int = Query(1, ge=1, le=1000000), page_size: i
         return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
-@router.post("/work-orders/{order_id}/plans/{plan_id}/validate", dependencies=[Depends(local_only)])
-async def validate_unavailable(order_id: UUID, plan_id: UUID):
-    raise HTTPException(501, "Sandbox and cluster dry-run are pending PR8; no validation task was started.")
+class ValidationSubmit(WorkOrderActionRequest):
+    request_id: UUID
+    plan_version: int = Field(ge=1)
+    plan_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    control_revision: int = Field(ge=1)
+
+
+class ValidationAction(WorkOrderActionRequest):
+    request_id: UUID
+    control_revision: int = Field(ge=1)
+
+
+@router.post("/work-orders/{order_id}/plans/{plan_id}/validate", dependencies=[Depends(local_only)], status_code=202)
+async def validate_plan(order_id: UUID, plan_id: UUID, payload: ValidationSubmit,
+                        actor_id: str = Depends(actor), session: AsyncSession = Depends(get_session)):
+    from app.validation.service import submit
+    try:
+        async with session.begin():
+            order = await WorkOrderService(session)._get_work_order_for_update(order_id)
+            row = await submit(session, order, plan_id, request_key=payload.request_id, version=payload.plan_version,
+                plan_hash=payload.plan_hash, revision=payload.control_revision, actor=actor_id, reason=payload.reason)
+            return {"id": str(row.id), "status": row.status, "stage": row.stage}
+    except WorkOrderNotFoundError as error:
+        raise HTTPException(404, "Work order not found") from error
+    except (WorkOrderStateError, IntegrityError, ValueError) as error:
+        raise HTTPException(409, str(error) if isinstance(error, WorkOrderStateError) else "Validation input changed or is invalid; refresh first.") from error
+
+
+@router.get("/work-orders/{order_id}/validations", dependencies=[Depends(local_only)])
+async def validations(order_id: UUID, session: AsyncSession = Depends(get_session)):
+    from app.validation.service import view
+    try:
+        async with session.begin():
+            await WorkOrderService(session).get_work_order(order_id)
+            from app.validation.config import ValidationSettings
+            try:
+                config = ValidationSettings.from_environment()
+                adapters = {stage: "configured" if getattr(config, stage) else "not_configured"
+                            for stage in ("sandbox", "dry_run")}
+            except ValueError:
+                adapters = {stage: "configuration_invalid" for stage in ("sandbox", "dry_run")}
+            return {"items": await view(session, order_id), "adapters": adapters, "execution_enabled": False}
+    except WorkOrderNotFoundError as error:
+        raise HTTPException(404, "Work order not found") from error
+
+
+@router.post("/work-orders/{order_id}/validations/{validation_id}/{action}", dependencies=[Depends(local_only)])
+async def validation_action(order_id: UUID, validation_id: UUID, action: Literal["start", "withdraw"],
+                            payload: ValidationAction, actor_id: str = Depends(actor), session: AsyncSession = Depends(get_session)):
+    from app.db.models import ValidationRequest
+    from app.validation.service import start, withdraw, audit
+    try:
+        async with session.begin():
+            order = await WorkOrderService(session)._get_work_order_for_update(order_id)
+            row = await session.scalar(select(ValidationRequest).where(ValidationRequest.id == validation_id,
+                ValidationRequest.work_order_id == order_id).with_for_update())
+            if row is None:
+                raise HTTPException(404, "Validation not found")
+            if action == "start":
+                await start(session, order, row, key=payload.request_id, revision=payload.control_revision, reason=payload.reason)
+            else:
+                await withdraw(session, order, row, revision=payload.control_revision, reason=payload.reason)
+            audit(session, row, "validation_human_action", actor_id=actor_id, reason=payload.reason, requested_action=action)
+            return {"id": str(row.id), "status": row.status, "stage": row.stage}
+    except WorkOrderNotFoundError as error:
+        raise HTTPException(404, "Work order not found") from error
+    except (WorkOrderStateError, IntegrityError) as error:
+        raise HTTPException(409, str(error) if isinstance(error, WorkOrderStateError) else "Validation changed; refresh first.") from error
 
 
 @router.post("/work-orders/{order_id}/session/messages", dependencies=[Depends(local_only)], status_code=202)

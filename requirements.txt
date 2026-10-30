@@ -2,6 +2,7 @@ aioconsole==0.8.2
 alembic>=1.14,<2
 asyncpg>=0.30,<1
 fastapi>=0.115,<1
+httpx>=0.27,<1
 kubernetes==35.0.0
 langchain_core==1.2.24
 langchain_mcp_adapters==0.2.2
