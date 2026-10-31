@@ -28,6 +28,11 @@ async def locked(session, order_id, approval_id):
 
 async def presentation(session, order, row, state, config):
     result = await service.evaluate(session, order, row, state, config=config)
+    from app.execution.models import ExecutionRun
+    execution = await session.scalar(select(ExecutionRun).where(ExecutionRun.approval_id == row.id))
+    if execution and execution.status not in {"QUEUED","PRECHECK","SUBMITTING"}:
+        result = {**result,"effective_state":"CONSUMED","binding_valid":False,
+                  "invalid_reasons":["execution_started"],"execution_id":str(execution.id)}
     actions = []
     actor = service.identity(config)
     if result["binding_valid"]:

@@ -3,6 +3,7 @@ import { auth, can } from "../auth";
 import WorkflowControls from "./WorkflowControls.vue";
 import ValidationPanel from "./ValidationPanel.vue";
 import ApprovalPanel from "./ApprovalPanel.vue";
+import ExecutionPanel from "./ExecutionPanel.vue";
 import WorkflowSettings from "./WorkflowSettings.vue";
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
 import AppIcon from "./AppIcon.vue";
@@ -881,6 +882,7 @@ onUnmounted(() => {
               </details>
             </template>
             <template v-else-if="tab === 'analysis'">
+              <ExecutionPanel :order="detail" @changed="refresh(true)" />
               <div v-if="!diagnosis" class="tab-description">
                 <h3>分析结果</h3>
                 <p v-if="!handover">
@@ -1026,7 +1028,7 @@ onUnmounted(() => {
                 <h3 class="section-heading">策略计划<span>COMMAND PLANS</span></h3>
                 <ValidationPanel :order="detail" :plans="detail.command_plans || []" @changed="refresh(true)" />
                 <ApprovalPanel :order="detail" @changed="refresh(true)" />
-                <p class="context-note">候选为独立备选方案。静态通过后仍需沙箱、dry-run 和审批，当前未开放执行。</p>
+                <p class="context-note">候选为独立备选方案。实际执行还须通过沙箱、dry-run、精确审批和独立执行范围检查。</p>
                 <p v-if="!detail.command_plans?.length" class="context-note">尚无版本化计划；历史 PR5 结果仅有只读草案。</p>
                 <article v-for="plan in [...(detail.command_plans || [])].reverse()" :key="plan.id" class="context-summary">
                   <div class="context-summary-head">

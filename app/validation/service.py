@@ -74,7 +74,7 @@ def current_operation(binding, config, policy):
         return False
 
 
-async def check_binding(session, order, row, now):
+async def check_binding(session, order, row, now, *, executing=False):
     plan = await session.get(CommandPlan, row.plan_id)
     latest = await session.scalar(select(FaultContext).where(FaultContext.work_order_id == order.id)
         .order_by(FaultContext.version.desc()).limit(1))
@@ -89,7 +89,7 @@ async def check_binding(session, order, row, now):
         and utc(row.expires_at) > now and plan is not None and plan.plan_hash == b["plan_hash"]
         and order.analysis_generation == b["analysis_generation"] and order.attempt_count == b["attempt_count"]
         and latest is not None and latest.context_hash == b["context_hash"] and latest.version == b["context_version"]
-        and (order.status in {WorkOrderStatus.DRY_RUN_PASSED, WorkOrderStatus.PENDING_APPROVAL}
+        and (order.status in ({WorkOrderStatus.DRY_RUN_PASSED, WorkOrderStatus.PENDING_APPROVAL, WorkOrderStatus.EXECUTING} if executing else {WorkOrderStatus.DRY_RUN_PASSED, WorkOrderStatus.PENDING_APPROVAL})
              if row.status == "PASSED" else order.status == STAGES[row.stage]))
 
 

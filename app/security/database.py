@@ -6,12 +6,12 @@ UNSAFE_IDENTITY_SQL = """current_user <> session_user OR
     OR has_schema_privilege(current_schema(), 'CREATE')
     OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
         WHERE n.nspname=current_schema()
-        AND c.relname IN ('audit_events','security_events','workflow_policies','command_plans','validation_reports','approval_requests','approval_events')
+        AND c.relname IN ('audit_events','security_events','workflow_policies','command_plans','validation_reports','approval_requests','approval_events','execution_events')
         AND (pg_has_role(current_user,c.relowner,'MEMBER')
             OR has_table_privilege(c.oid,'UPDATE') OR has_table_privilege(c.oid,'DELETE')
             OR has_table_privilege(c.oid,'TRUNCATE') OR has_table_privilege(c.oid,'TRIGGER')))
     OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-        WHERE n.nspname=current_schema() AND c.relname IN ('validation_requests','approval_states')
+        WHERE n.nspname=current_schema() AND c.relname IN ('validation_requests','approval_states','execution_runs')
         AND (pg_has_role(current_user,c.relowner,'MEMBER') OR has_table_privilege(c.oid,'DELETE')
             OR has_table_privilege(c.oid,'TRUNCATE') OR has_table_privilege(c.oid,'TRIGGER')))
     OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
@@ -33,13 +33,23 @@ async def validate_runtime_database(engine):
             OR to_regclass('approval_requests') IS NULL
             OR to_regclass('approval_events') IS NULL
             OR to_regclass('approval_states') IS NULL
+            OR to_regclass('execution_runs') IS NULL
+            OR to_regclass('execution_events') IS NULL
+            OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname=current_schema() AND c.relname='execution_runs'
+                AND (has_column_privilege(c.oid,'binding','UPDATE') OR has_column_privilege(c.oid,'approval_id','UPDATE')
+                     OR has_column_privilege(c.oid,'target_uid','UPDATE')))
+            OR (SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+                JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema()
+                AND t.tgenabled='O' AND t.tgname IN ('pr10_execution_events_append_only',
+                    'pr10_execution_identity','pr10_execution_no_truncate')) <> 3
             OR (SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
                 JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema()
                 AND t.tgenabled='O' AND t.tgname IN ('pr9_approval_requests_append_only',
                     'pr9_approval_events_append_only','pr9_state_identity','pr9_state_no_truncate')) <> 4
         """))
         if unsafe:
-            raise ValueError("Unsafe runtime database role or missing PR7/PR8/PR9 migration; apply dedicated runtime grants")
+            raise ValueError("Unsafe runtime database role or missing PR7/PR8/PR9/PR10 migration; apply dedicated runtime grants")
 
 
 async def validate_checkpoint_connection(connection):

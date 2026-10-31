@@ -25,7 +25,7 @@ def normalized_spec(document):
     return spec
 
 
-def verify_guards(api, expected, deadline):
+def verify_guards(api, expected, deadline, *, bootstrap=BOOTSTRAP):
     evidence = {}
     for document in expected:
         plural = {"ValidatingAdmissionPolicy": "validatingadmissionpolicies",
@@ -44,7 +44,7 @@ def verify_guards(api, expected, deadline):
         # Exclude changing status/managedFields from drift comparison, retain the exact spec.
         evidence[plural + "/" + name] = {"uid": live["metadata"]["uid"],
                                        "spec_hash": digest(normalized_spec(live))}
-    lock = api.get(ADMISSION + "validatingadmissionpolicybindings/" + BOOTSTRAP,
+    lock = api.get(ADMISSION + "validatingadmissionpolicybindings/" + bootstrap,
                    deadline=deadline, missing=True)
     if lock is not None:
         raise Rejected("bootstrap_lock_bound", unavailable=True)

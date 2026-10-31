@@ -8,6 +8,7 @@ import { can } from '../auth';
 import WorkflowControls from './WorkflowControls.vue';
 import ValidationPanel from './ValidationPanel.vue';
 import ApprovalPanel from './ApprovalPanel.vue';
+import ExecutionPanel from './ExecutionPanel.vue';
 const props = defineProps({orderId:String, active:Boolean});
 const order = ref(null), session = ref(null), error = ref(''), sending = ref(false), text = ref('');
 const pending = ref(null), older = ref([]), loadingOlder = ref(false), pane = ref(null);
@@ -77,6 +78,7 @@ onUnmounted(()=>{generation++;clearInterval(timer);});
     <div v-if="session?.command_plans?.length" class="plans"><h3>自愈草案与静态审查</h3><article v-for="plan in session.command_plans" :key="plan.id" class="plan"><strong>v{{plan.version}} · {{plan.current ? '当前分析' : '历史'}} · {{plan.accepted ? '静态通过' : '静态拒绝'}}</strong><pre>{{plan.payload.display_command || plan.payload.candidate?.display_command || JSON.stringify(plan.payload, null, 2)}}</pre><details><summary>候选详情与拒绝原因</summary><pre>{{JSON.stringify(plan.payload,null,2)}}</pre></details></article></div>
     <ValidationPanel v-if="order" :order="order" :plans="order.command_plans || []" @changed="load" />
     <ApprovalPanel v-if="order" :order="order" @changed="load" />
+    <ExecutionPanel v-if="order" :order="order" @changed="load" />
   </div>
   <footer v-if="can('operator')"><button v-if="order?.status === 'CONTEXT_READY' && !activeTurn" @click="send('plan',true)" :disabled="sending">开始分析并生成首版草案</button>
     <p>讨论与新版草案保留在本工单会话中。生成草案不会自动提交后续校验。</p>

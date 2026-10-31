@@ -34,7 +34,7 @@ def json_object(raw):
     return value
 
 
-def projected_token(path, *, now=None):
+def projected_token(path, *, now=None, identity=IDENTITY):
     """Metadata is a local expiry guard, NOT JWT signature verification (API server does that)."""
     try:
         token = Path(path).read_text(encoding="ascii").strip()
@@ -44,7 +44,7 @@ def projected_token(path, *, now=None):
         if len(parts) != 3:
             raise ValueError()
         claims = json_object(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
-        if (claims.get("sub") != IDENTITY or type(claims.get("exp")) is not int
+        if (claims.get("sub") != identity or type(claims.get("exp")) is not int
                 or claims["exp"] <= (time.time() if now is None else now) + 30):
             raise ValueError()
         return token
@@ -53,26 +53,28 @@ def projected_token(path, *, now=None):
 
 
 class KubeClient:
-    def __init__(self, *, endpoint, ca_file, token_file):
+    def __init__(self, *, endpoint, ca_file, token_file, execution=False):
         url = urlsplit(endpoint)
         if (url.scheme != "https" or not url.hostname or url.username or url.password
                 or url.path not in {"", "/"} or url.query or url.fragment):
             raise ValueError("API server must be an operator-owned HTTPS origin")
         self.host, self.port = url.hostname, url.port or 443
         self.ca_file, self.token_file = ca_file, token_file
+        self.execution = execution
 
     def request(self, method, path, *, deadline, query=None, body=None, missing=False):
         # No proxy environment, redirects, kubeconfig, shell, retries or caller URLs.
         if method not in {"GET", "PATCH"} or not path.startswith("/") or "?" in path or "#" in path:
             raise ValueError("fixed_api_request_required")
-        if method == "PATCH" and query != {"dryRun": "All", "fieldValidation": "Strict"}:
+        required = {"fieldValidation": "Strict"} if self.execution else {"dryRun": "All", "fieldValidation": "Strict"}
+        if method == "PATCH" and query != required:
             raise ValueError("server_dry_run_required")
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise Rejected("validator_deadline", unavailable=True)
         connection = None
         try:
-            token = projected_token(self.token_file)
+            token = projected_token(self.token_file, identity=("system:serviceaccount:k8sagentsystem:pr10-executor" if self.execution else IDENTITY))
             context = ssl.create_default_context(cafile=self.ca_file)
             context.minimum_version = ssl.TLSVersion.TLSv1_2
             connection = http.client.HTTPSConnection(self.host, self.port, context=context,

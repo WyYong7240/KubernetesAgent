@@ -1,5 +1,10 @@
 # Optional Kubernetes CEL regression check
 
+PR10 executor guards have a separate local check: `python tests/cluster_cel/verify_execution.py`.
+It adapts the action/field cases to actual writes and the exact disposable Deployment name,
+including missing/incorrect target names (50 cases, two declaration modes). This does not deploy
+policies or prove live RBAC, Admission or network boundaries.
+
 Run from the repository root with Python (PyYAML installed) and Go 1.22+ on PATH:
 
 ```text

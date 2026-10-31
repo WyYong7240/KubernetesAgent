@@ -5,7 +5,7 @@ import { formatTime } from '../workOrders';
 const props = defineProps({ order: Object, orderId: String });
 const emit = defineEmits(['changed']);
 const data = ref(null), error = ref(''), busy = ref(false), reason = ref(''), compensation = ref(false), pending = ref(null);
-const labels = {PENDING:'等待审批',APPROVED:'审批已通过，执行功能尚未开放',REJECTED:'已拒绝',WITHDRAWN:'已撤回',REVOKED:'批准已撤销',EXPIRED:'已过期',INVALIDATED:'资格已失效'};
+const labels = {PENDING:'等待审批',APPROVED:'审批已通过，执行以执行面板资格为准',CONSUMED:'已用于执行记录，不可再次执行',REJECTED:'已拒绝',WITHDRAWN:'已撤回',REVOKED:'批准已撤销',EXPIRED:'已过期',INVALIDATED:'资格已失效'};
 const actions = {approve:'同意',reject:'拒绝',withdraw:'撤回申请',revoke:'撤销批准'};
 const reasons = {report_expired:'报告或审批已过期',binding_changed:'方案、报告或能力已变化',target_drift:'目标 UID 或版本已变化',policy_changed:'审批策略已变化',identity_changed:'审批人身份或权限已变化',control_changed:'控制模式已变化',target_observation_unavailable:'暂时无法读取目标，请稍后重试',review_changed:'审阅版本已变化，请重新审阅',distinct_approver_required:'当前策略要求另一名审批人',history_inconsistent:'审批历史不一致，已停止授权'};
 let timer, generation = 0, loading = false;
@@ -45,7 +45,7 @@ onUnmounted(()=>{generation++;clearInterval(timer);});
 <template>
   <section class="approval-panel" aria-label="方案审批">
     <header><strong>方案审批</strong><button type="button" @click="load" :disabled="busy">刷新</button><a :href="`#/approvals/${id()}`">审批链接</a></header>
-    <p>审批只授权所展示的封存方案与报告。本阶段不执行集群变更。</p>
+    <p>审批只授权所展示的封存方案与报告。实际执行需满足独立执行范围与启动条件。</p>
     <p v-if="error" role="alert">{{error}}</p>
     <label v-if="data?.request_candidates?.length || data?.items?.some(v=>v.allowed_actions.length)">操作原因<input v-model="reason" maxlength="1000" :disabled="busy" placeholder="说明申请或决定原因" /></label>
     <article v-for="candidate in data?.request_candidates" :key="candidate.validation_id">

@@ -54,6 +54,8 @@ def create_app(settings: Settings | None = None, *, security: SecuritySettings |
     app.include_router(auth_router)
     # Fixed /validations/{id}/approvals precedes PR8's /validations/{id}/{action}.
     from app.api.approvals import router as approvals_router
+    from app.api.executions import router as executions_router
+    app.include_router(executions_router)
     app.include_router(approvals_router)
     from app.api.interaction import router as interaction_router
     app.include_router(interaction_router)
