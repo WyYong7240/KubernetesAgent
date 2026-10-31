@@ -22,6 +22,8 @@ def create_app(settings: Settings | None = None, *, security: SecuritySettings |
         security.validate()
         from app.operations.policy import load_policy
         load_policy()
+        from app.approvals.policy import load_policy as load_approval_policy
+        load_approval_policy()
         if security.mode == "local" and not runtime_settings.database_url:
             raise ValueError("DATABASE_URL is required for authenticated deployment")
         app.state.settings = runtime_settings
@@ -50,6 +52,9 @@ def create_app(settings: Settings | None = None, *, security: SecuritySettings |
     app.include_router(work_orders_router)
     app.state.security = security
     app.include_router(auth_router)
+    # Fixed /validations/{id}/approvals precedes PR8's /validations/{id}/{action}.
+    from app.api.approvals import router as approvals_router
+    app.include_router(approvals_router)
     from app.api.interaction import router as interaction_router
     app.include_router(interaction_router)
     from app.api.operations import router as operations_router

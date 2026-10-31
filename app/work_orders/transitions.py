@@ -14,7 +14,7 @@ TERMINAL_STATUSES = frozenset(
 )
 
 DISCUSSION_STATUSES = frozenset({WorkOrderStatus.DIAGNOSED, WorkOrderStatus.PLAN_READY,
-    WorkOrderStatus.SANDBOX_PASSED, WorkOrderStatus.DRY_RUN_PASSED})
+    WorkOrderStatus.SANDBOX_PASSED, WorkOrderStatus.DRY_RUN_PASSED, WorkOrderStatus.PENDING_APPROVAL})
 
 ALLOWED_TRANSITIONS: dict[WorkOrderStatus, frozenset[WorkOrderStatus]] = {
     WorkOrderStatus.RECEIVED: frozenset(
@@ -60,7 +60,7 @@ ALLOWED_TRANSITIONS: dict[WorkOrderStatus, frozenset[WorkOrderStatus]] = {
         {WorkOrderStatus.PLAN_READY, WorkOrderStatus.PENDING_APPROVAL, WorkOrderStatus.FAILED, WorkOrderStatus.CANCELED}
     ),
     WorkOrderStatus.PENDING_APPROVAL: frozenset(
-        {WorkOrderStatus.EXECUTING, WorkOrderStatus.CANCELED, WorkOrderStatus.ESCALATED}
+        {WorkOrderStatus.EXECUTING, WorkOrderStatus.PLAN_READY, WorkOrderStatus.CANCELED, WorkOrderStatus.ESCALATED}
     ),
     WorkOrderStatus.EXECUTING: frozenset(
         {

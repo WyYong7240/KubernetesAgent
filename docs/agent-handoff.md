@@ -1,5 +1,9 @@
 # KubernetesAgent 开发交接说明
 
+2026-10-31 PR9 工作区已实现并验证：首读 [PR9 实现与验收](pr9-acceptance.md)。审批、失效恢复、API/UI 和 PR8 衔接已落地；真实 sandbox/dry-run/MCP 的两个方案到 APPROVED 且目标不变。尚未提交或部署业务环境，执行仍关闭。下方“仅设计”是历史进度。
+
+2026-10-30 PR9 设计已完成、代码尚未实现：首读 [PR9 精确审批设计](pr9-approval-design.md)，包含数据、API、状态衔接、权限、并发及验收矩阵。用户确认允许有 approver 权限的提交人自审批；PR9 审批后仍不执行。PR8 本地代码提交为 `6cde4fc`，业务环境启用仍按下方验收记录办理。
+
 2026-10-30 代码收尾后先读 [PR8 代码与真实接入验收](pr8-code-acceptance-20261030.md)：adapter/Worker 已接入，扩容/重启在隔离真实工单到达 DRY_RUN_PASSED；正式业务库迁移/授权、部署配置和正式浏览器复验待完成。下列“adapter 尚未实现”为先前进度。
 
 ## 2026-10-30 PR8 最新交接入口

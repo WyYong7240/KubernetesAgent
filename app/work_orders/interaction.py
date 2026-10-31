@@ -47,9 +47,12 @@ async def set_control(session: AsyncSession, order_id: UUID, *, mode: str, contr
         if mode == "manual_only" and control_mode == "automatic":
             raise WorkOrderStateError("Manual-only policy cannot resume automatic processing.")
         previous = {"automation_mode": order.automation_mode.value, "control_mode": order.control_mode}
+        from app.approvals.service import close
+        approval_closed = await close(session, order, reason="control_changed")
         order.automation_mode = AutomationMode(mode)
         order.control_mode = control_mode
-        order.control_revision += 1
+        if not approval_closed:
+            order.control_revision += 1
         order.mode_source = "human"
         if control_mode == "automatic" and order.status == WorkOrderStatus.WAITING_MANUAL:
             service._transition_in_transaction(order, WorkOrderStatus.QUEUED,

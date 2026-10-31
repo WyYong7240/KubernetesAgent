@@ -11,6 +11,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
+from app.approvals.models import ApprovalRequest, ApprovalEvent, ApprovalState  # register metadata
 from app.models.enums import (
     AgentMessageRole,
     AgentSessionType,

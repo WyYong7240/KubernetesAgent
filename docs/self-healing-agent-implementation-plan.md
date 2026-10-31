@@ -419,6 +419,8 @@ python -m app.agent_gateway.dispatch # Outbox Dispatcher + Reconciler
 
 ## 10. PR9：审批、过期与工作流暂停恢复
 
+2026-10-30 实施细化见 [PR9 精确审批设计](pr9-approval-design.md)：已完成设计，尚未实现。明确采用允许 approver 自审批的单账户模式；PR8 衔接改动随 PR9 一并交付，审批通过仍停留审批阶段，PR10 才接入执行。
+
 **目标**：有效审批只授权一个明确版本的计划，等待审批不占 Worker。
 
 工作内容：

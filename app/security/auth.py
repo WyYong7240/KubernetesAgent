@@ -48,7 +48,7 @@ async def load_identity(request: Request, config):
     async with factory() as session:
         record = await session.get(AuthSession, digest(token))
         now = datetime.now(UTC)
-        if (record is None or record.expires_at <= now or record.user_id != config.user_id
+        if (record is None or (record.expires_at.replace(tzinfo=UTC) if record.expires_at.tzinfo is None else record.expires_at) <= now or record.user_id != config.user_id
                 or not hmac.compare_digest(record.credential_version, credential_version(config))):
             raise HTTPException(401, "Session expired; log in again.")
         request.state.auth_token_hash = record.token_hash

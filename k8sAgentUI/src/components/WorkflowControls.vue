@@ -24,16 +24,16 @@ async function save() {
 <template>
   <div class="workflow-control" v-if="order && can('operator')">
     <div class="control-summary"><strong>{{ order.control_mode === 'manual' ? '人工控制' : '自动处理' }}</strong>
-      <span>{{ order.automation_mode === 'manual_only' ? '每个阶段由人工启动' : order.automation_mode === 'auto_validate' ? '自动上限：沙箱与集群校验' : '自动上限：分析与草案' }}</span>
+      <span>{{ order.automation_mode === 'manual_only' ? '每个阶段由人工启动' : order.automation_mode === 'approval_required' ? '自动至申请审批，等待人工决定' : order.automation_mode === 'auto_validate' ? '自动上限：沙箱与集群校验' : '自动上限：分析与草案' }}</span>
       <span>配置来源：{{ ({event:'事件指定',system_default:'系统默认',source_policy:'来源策略',human:'人工修改'})[order.mode_source] || order.mode_source }}</span>
       <button type="button" @click="expanded = !expanded" :disabled="['RESOLVED','CANCELED','ROLLED_BACK','EXECUTING','VERIFYING','CANCEL_REQUESTED'].includes(order.status)">模式与接管</button>
     </div>
     <form v-if="expanded" @submit.prevent="save" class="control-form">
-      <label>自动化策略<select v-model="mode" @change="mode === 'manual_only' && (control = 'manual')"><option value="manual_only">人工逐阶段处理</option><option value="auto_triage">自动采集、分析与草案</option><option value="auto_validate">自动至沙箱与集群校验</option></select></label>
+      <label>自动化策略<select v-model="mode" @change="mode === 'manual_only' && (control = 'manual')"><option value="manual_only">人工逐阶段处理</option><option value="auto_triage">自动采集、分析与草案</option><option value="auto_validate">自动至沙箱与集群校验</option><option value="approval_required">自动至申请审批（审批后停止）</option></select></label>
       <label>当前控制权<select v-model="control"><option value="manual">人工接管</option><option value="automatic" :disabled="mode === 'manual_only'">按自动策略继续</option></select></label>
       <p>当前登录账号：{{auth.user?.user_id}}</p>
       <label>原因<input v-model="reason" required maxlength="1000" /></label>
-      <p>接管后不再自动启动下一阶段，已启动任务可完成。外部校验服务未配置时会停止并记录原因。</p>
+      <p>接管后不再自动启动下一阶段，已启动任务可完成。审批期间修改模式将使原审批与校验资格失效，需重新校验和申请。外部校验服务未配置时会停止并记录原因。</p>
       <button :disabled="busy">{{busy ? '保存中…' : '保存模式'}}</button>
     </form><p v-if="error" role="alert">{{error}}</p>
   </div>

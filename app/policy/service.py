@@ -19,6 +19,19 @@ from app.policy.validator import POLICY_VERSION, ScopePolicy, TargetFacts, valid
 from app.work_orders.service import WorkOrderService
 
 
+def plan_content_hash(candidate, normalized, risk, binding, policy_version, capability_version, operation):
+    review = {k: v for k, v in candidate.items() if k not in {"display_command", "rationale"}}
+    return canonical_hash({"candidate": review, "normalized": normalized, "risk": risk, "binding": binding,
+        "policy_version": policy_version, "capability_version": capability_version, "operation_binding": operation})
+
+
+def stored_plan_hash(plan):
+    p = plan.payload
+    draft = CommandPlanDraft.model_validate(p["candidate"])
+    return plan_content_hash(draft.model_dump(mode="json"), p["normalized"], p["risk_level"], p["binding"],
+        p["policy_version"], p["capability_version"], p["operation_binding"])
+
+
 def target_facts(snapshot: dict[str, Any]) -> TargetFacts:
     target = snapshot.get("target") or {}
     safety = snapshot.get("policy_facts") or {}
@@ -117,9 +130,8 @@ async def import_plans(session, order: WorkOrder, request: AgentAnalysisRequest,
                 operation = operation_binding(draft.command_spec, policy)
             except ValueError:
                 pass
-        digest = canonical_hash({"candidate": review, "normalized": normalized, "risk": risk, "binding": binding,
-                                 "policy_version": POLICY_VERSION, "capability_version": scope.capabilities.version if scope else None,
-                                 "operation_binding": operation})
+        digest = plan_content_hash(canonical_candidate, normalized, risk, binding, POLICY_VERSION,
+            scope.capabilities.version if scope else None, operation)
         payload = redact_context_value({"candidate": candidate, "normalized": normalized, "binding": binding,
                    "risk_level": risk, "reasons": list(dict.fromkeys(reasons)), "policy_version": POLICY_VERSION,
                    "operation_binding": operation,

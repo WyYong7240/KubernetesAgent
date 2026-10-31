@@ -31,7 +31,7 @@ def utc(value):
 
 
 def automatic(order):
-    return order.control_mode == "automatic" and order.automation_mode == AutomationMode.AUTO_VALIDATE
+    return order.control_mode == "automatic" and order.automation_mode in {AutomationMode.AUTO_VALIDATE, AutomationMode.APPROVAL_REQUIRED}
 
 
 def audit(session, row, action, **details):
@@ -54,6 +54,9 @@ async def assert_no_validation(session, order_id):
 
 
 async def invalidate(session, order_id, *, code):
+    from app.approvals.service import close
+    from app.db.models import WorkOrder
+    await close(session, await session.get(WorkOrder, order_id), reason=code)
     rows = (await session.scalars(select(ValidationRequest).where(ValidationRequest.work_order_id == order_id,
         ValidationRequest.status.in_(ACTIVE)).with_for_update())).all()
     for row in rows:
@@ -86,7 +89,8 @@ async def check_binding(session, order, row, now):
         and utc(row.expires_at) > now and plan is not None and plan.plan_hash == b["plan_hash"]
         and order.analysis_generation == b["analysis_generation"] and order.attempt_count == b["attempt_count"]
         and latest is not None and latest.context_hash == b["context_hash"] and latest.version == b["context_version"]
-        and order.status == (WorkOrderStatus.DRY_RUN_PASSED if row.status == "PASSED" else STAGES[row.stage]))
+        and (order.status in {WorkOrderStatus.DRY_RUN_PASSED, WorkOrderStatus.PENDING_APPROVAL}
+             if row.status == "PASSED" else order.status == STAGES[row.stage]))
 
 
 async def submit(session, order, plan_id, *, request_key, version, plan_hash, revision, actor, reason,
@@ -176,8 +180,11 @@ async def withdraw(session, order, row, *, revision, reason):
         return row
     if revision != order.control_revision or row.status not in ACTIVE:
         raise WorkOrderStateError("Validation/control revision changed.")
-    if order.status not in {WorkOrderStatus.PLAN_READY, WorkOrderStatus.SANDBOX_PASSED, WorkOrderStatus.DRY_RUN_PASSED}:
+    if order.status not in {WorkOrderStatus.PLAN_READY, WorkOrderStatus.SANDBOX_PASSED, WorkOrderStatus.DRY_RUN_PASSED, WorkOrderStatus.PENDING_APPROVAL}:
         raise WorkOrderStateError("Cannot withdraw validation in this stage.")
+    from app.approvals.service import close
+    if await close(session, order, reason="validation_withdrawn"):
+        return row
     row.status, row.lease_token, row.lease_expires_at = "WITHDRAWN", None, None
     order.control_revision += 1
     if order.status != WorkOrderStatus.PLAN_READY:

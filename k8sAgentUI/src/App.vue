@@ -3,19 +3,22 @@ import { ref, onMounted, onUnmounted } from "vue";
 import AgentWorkspace from "./components/AgentWorkspace.vue";
 import WorkOrders from "./components/WorkOrders.vue";
 import OperationCatalog from "./components/OperationCatalog.vue";
+import ApprovalPanel from "./components/ApprovalPanel.vue";
 import AppIcon from "./components/AppIcon.vue";
 import LoginPanel from './components/LoginPanel.vue';
 import { auth, refreshIdentity, logout } from './auth';
 const logoutError = ref('');
 async function signOut() { try { await logout(); } catch(e) { logoutError.value = e.message; } }
 
-function currentView() { return location.hash.startsWith('#/operations') ? 'operations' : location.hash.startsWith('#/chat') ? 'chat' : 'orders'; }
+function currentView() { return location.hash.startsWith('#/approvals/') ? 'approvals' : location.hash.startsWith('#/operations') ? 'operations' : location.hash.startsWith('#/chat') ? 'chat' : 'orders'; }
+const approvalOrderId = ref(location.hash.split('/')[2] || '');
 const view = ref(currentView());
 const orderHash = ref(
   location.hash.startsWith("#/orders") ? location.hash : "#/orders",
 );
 function syncView() {
   view.value = currentView();
+  approvalOrderId.value = location.hash.split('/')[2] || '';
 }
 onMounted(() => {
   refreshIdentity();
@@ -74,7 +77,7 @@ onUnmounted(() => {
         <div>
           <span>工作空间</span
           ><AppIcon name="chevron-right" :size="14" /><strong>{{
-            view === "orders" ? "故障工单" : view === 'operations' ? '修复动作' : "Agent 对话"
+            view === "orders" ? "故障工单" : view === 'approvals' ? '方案审批' : view === 'operations' ? '修复动作' : "Agent 对话"
           }}</strong>
         </div>
         <span class="topbar-label"><AppIcon name="shield" :size="14" />{{ auth.user.user_id }}
@@ -83,11 +86,13 @@ onUnmounted(() => {
         </span>
       </header>
       <WorkOrders
+        v-if="view !== 'approvals'"
         v-show="view === 'orders'"
         :active="view === 'orders'"
         @select="(id) => (orderHash = id ? `#/orders/${id}` : '#/orders')"
       />
-      <div v-show="view === 'chat'" class="chat-pane"><AgentWorkspace :active="view === 'chat'" /></div>
+      <div v-if="view !== 'approvals'" v-show="view === 'chat'" class="chat-pane"><AgentWorkspace :active="view === 'chat'" /></div>
+      <div v-if="view === 'approvals'" style="padding:24px;overflow:auto"><ApprovalPanel :order-id="approvalOrderId" /></div>
       <OperationCatalog v-if="view === 'operations'" />
     </div>
   </div>

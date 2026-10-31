@@ -2,6 +2,7 @@
 import { auth, can } from "../auth";
 import WorkflowControls from "./WorkflowControls.vue";
 import ValidationPanel from "./ValidationPanel.vue";
+import ApprovalPanel from "./ApprovalPanel.vue";
 import WorkflowSettings from "./WorkflowSettings.vue";
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
 import AppIcon from "./AppIcon.vue";
@@ -1024,6 +1025,7 @@ onUnmounted(() => {
                 </details>
                 <h3 class="section-heading">策略计划<span>COMMAND PLANS</span></h3>
                 <ValidationPanel :order="detail" :plans="detail.command_plans || []" @changed="refresh(true)" />
+                <ApprovalPanel :order="detail" @changed="refresh(true)" />
                 <p class="context-note">候选为独立备选方案。静态通过后仍需沙箱、dry-run 和审批，当前未开放执行。</p>
                 <p v-if="!detail.command_plans?.length" class="context-note">尚无版本化计划；历史 PR5 结果仅有只读草案。</p>
                 <article v-for="plan in [...(detail.command_plans || [])].reverse()" :key="plan.id" class="context-summary">

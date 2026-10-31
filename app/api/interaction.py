@@ -28,7 +28,7 @@ def local_only(request: Request):
 
 
 class ControlRequest(WorkOrderActionRequest):
-    automation_mode: Literal["manual_only", "auto_triage", "auto_validate"]
+    automation_mode: Literal["manual_only", "auto_triage", "auto_validate", "approval_required"]
     control_mode: Literal["manual", "automatic"]
     control_revision: int = Field(ge=1)
 

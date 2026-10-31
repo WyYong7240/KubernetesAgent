@@ -26,6 +26,7 @@ from app.models.enums import AutomationMode, WorkOrderStatus
 from app.operations.policy import load_policy, operation_binding
 from app.policy.parser import parse_command
 from app.policy.service import target_facts
+from app.policy.service import stored_plan_hash
 from app.policy.validator import ScopePolicy, validate_plan
 from app.validation.config import ValidationSettings
 from test_policy_validator import candidate
@@ -98,15 +99,15 @@ async def test_live_manual_api_to_dry_run_passed(database, monkeypatch, restart,
             payload=context.payload, evidence=context.evidence, errors=context.errors, collected_at=facts.collected_at))
         binding = dict(work_order_id=str(order.id), cluster=config.cluster_id, analysis_generation=1,
             attempt_count=0, context_version=1, context_hash=context.context_hash)
-        plan_hash = canonical_hash({'acceptance_candidate': draft.model_dump(mode='json'), 'binding': binding})
         plan = CommandPlan(id=uuid4(), work_order_id=order.id, version=1, run_id=uuid4(), candidate_index=0,
-            analysis_generation=1, accepted=True, intent='change', plan_hash=plan_hash,
+            analysis_generation=1, accepted=True, intent='change',
             payload=dict(candidate=draft.model_dump(mode='json'), normalized=verdict.normalized.model_dump(mode='json'),
                 binding=binding, snapshot={'target': target, 'policy_facts': context.payload['policy_facts']},
                 expected_diff={'spec.template.metadata.annotations.kubectl.kubernetes.io/restartedAt': 'planned rolling restart'}
                     if restart else {'spec.replicas': {'before': facts.replicas, 'after': facts.replicas + 1}},
-                policy_version='pr8-static-1', capability_version='pr6-offline-v1',
+                risk_level=verdict.risk_level,policy_version='pr8-static-1', capability_version='pr6-offline-v1',
                 operation_binding=operation_binding(draft.command_spec, policy)))
+        plan.plan_hash = plan_hash = stored_plan_hash(plan)
         session.add(plan)
     # In-process isolated API, never changes auth or processes of the deployed workbench.
     app = create_app(Settings(environment='test'), security=replace(security,
@@ -132,10 +133,25 @@ async def test_live_manual_api_to_dry_run_passed(database, monkeypatch, restart,
         body = (await client.get(prefix + '/validations')).json()
         assert body['items'][0]['status'] == 'PASSED', body['items'][0]['error_code']
         assert body['execution_enabled'] is False
+        if os.getenv('PR9_LIVE_APPROVAL') == '1':
+            approval_view=(await client.get(prefix+'/approvals')).json()
+            c=approval_view['request_candidates'][0]
+            fields={k:c[k] for k in ('plan_version','plan_hash','sandbox_report_id','dry_run_report_id')}
+            response=await client.post(prefix+f'/validations/{job_id}/approvals',json={**fields,
+                'request_id':str(uuid4()),'control_revision':1,'reason':'PR9 real readonly integration acceptance'})
+            assert response.status_code==201,response.text
+            item=response.json()
+            response=await client.post(prefix+f"/approvals/{item['id']}/approve",json={
+                'request_id':str(uuid4()),'control_revision':2,'reason':'Reviewed exact target and reports',
+                'approval_binding_hash':item['binding_hash'],'plan_version':1,'plan_hash':plan_hash})
+            assert response.status_code==200,response.text
+            assert response.json()['effective_state']=='APPROVED' and not response.json()['execution_enabled']
     async with sessions() as session:
-        assert (await session.get(WorkOrder, order.id)).status == WorkOrderStatus.DRY_RUN_PASSED
+        assert (await session.get(WorkOrder, order.id)).status == (WorkOrderStatus.PENDING_APPROVAL
+            if os.getenv('PR9_LIVE_APPROVAL') == '1' else WorkOrderStatus.DRY_RUN_PASSED)
         reports = (await session.scalars(select(ValidationReport).join(ValidationRequest,
             ValidationRequest.id == ValidationReport.validation_id).where(ValidationRequest.work_order_id == order.id))).all()
         assert len(reports) == 2 and all(r.outcome == 'passed' for r in reports)
     assert await target_document(config, namespace, name) == before
-    print(('restart' if restart else 'scale') + ': REAL_PG_API_MTLS_DRY_RUN_PASSED_TARGET_UNCHANGED')
+    print(('restart' if restart else 'scale') + (': REAL_PG_API_MTLS_APPROVED_TARGET_UNCHANGED'
+        if os.getenv('PR9_LIVE_APPROVAL') == '1' else ': REAL_PG_API_MTLS_DRY_RUN_PASSED_TARGET_UNCHANGED'))

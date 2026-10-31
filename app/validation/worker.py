@@ -32,7 +32,7 @@ class ValidationWorker:
                 CommandPlan.analysis_generation == WorkOrder.analysis_generation).exists()
             orders = (await session.scalars(select(WorkOrder).where(
                 WorkOrder.status == WorkOrderStatus.PLAN_READY, WorkOrder.control_mode == "automatic",
-                WorkOrder.automation_mode == "auto_validate", ~previously_selected).order_by(WorkOrder.created_at)
+                WorkOrder.automation_mode.in_(["auto_validate", "approval_required"]), ~previously_selected).order_by(WorkOrder.created_at)
                 .with_for_update(skip_locked=True).limit(50))).all()
             for order in orders:
                 if await active_request(session, order.id):
@@ -58,7 +58,7 @@ class ValidationWorker:
     async def claim(self):
         async with self.sessions.begin() as session:
             now = await WorkOrderService(session)._database_now()
-            auto = and_(WorkOrder.control_mode == "automatic", WorkOrder.automation_mode == "auto_validate")
+            auto = and_(WorkOrder.control_mode == "automatic", WorkOrder.automation_mode.in_(["auto_validate", "approval_required"]))
             candidates = (await session.execute(select(ValidationRequest.id, ValidationRequest.work_order_id)
                 .join(WorkOrder, WorkOrder.id == ValidationRequest.work_order_id).where(
                 or_(and_(ValidationRequest.status == "QUEUED", or_(ValidationRequest.human_requested.is_(True), auto)),
@@ -81,6 +81,8 @@ class ValidationWorker:
                 # A completed dry-run remains valid until its bound expiry.
                 binding_valid = await check_binding(session, order, row, now)
                 if not binding_valid:
+                    from app.approvals.service import close
+                    await close(session, order, reason="binding_expired_or_changed", action="EXPIRED")
                     row.status, row.error_code = "EXPIRED", "binding_expired_or_changed"
                     row.lease_token, row.lease_expires_at = None, None
                     if order.status in {WorkOrderStatus.SANDBOX_PASSED, WorkOrderStatus.DRY_RUN_PASSED}:
@@ -137,7 +139,7 @@ class ValidationWorker:
             payload = redact_context_value(result.model_dump(mode="json"))
             payload["binding_hash"] = row.binding["binding_hash"]
             payload["limitations"] = ["Dry-run does not reserve capacity or prove scheduling/rollout health.",
-                "Approval and actual repair execution are not enabled."]
+                "Validation alone grants neither approval nor actual repair execution."]
             session.add(ValidationReport(validation_id=row.id, attempt=row.attempts, stage=row.stage,
                 outcome=result.outcome, payload=payload))
             row.lease_token, row.lease_expires_at, row.error_code = None, None, result.error_code

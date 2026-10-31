@@ -104,7 +104,13 @@ class SecurityMiddleware:
                 current_principal.set(identity)
                 if path.startswith("/api/") and not path.startswith("/api/v1/auth/"):
                     required = "admin" if path.endswith("/workflow-policy") else "viewer" if request.method == "GET" else "operator"
-                    if required not in identity.roles:
+                    approval_read = request.method == "GET" and re.fullmatch(r"/api/v1/work-orders/[0-9a-fA-F-]{36}/approvals", path)
+                    approval_decision = request.method == "POST" and re.fullmatch(r"/api/v1/work-orders/[0-9a-fA-F-]{36}/approvals/[0-9a-fA-F-]{36}/(approve|reject|revoke)", path)
+                    if approval_decision:
+                        required = "approver" if approval_decision[1] != "revoke" else "approval_revoker"
+                    allowed = (("approver" in identity.roles or "operator" in identity.roles) if required == "approval_revoker"
+                        else (required in identity.roles or (approval_read and "approver" in identity.roles)))
+                    if not allowed:
                         raise HTTPException(403, "This action is not permitted.")
                     match = re.match(r"^/api/v1/work-orders/([0-9a-fA-F-]{36})(?:/|$)", path)
                     if match and not identity.development:
