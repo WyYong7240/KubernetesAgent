@@ -58,7 +58,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         status = 400
         try:
-            if (self.path != "/v1/execute" or self.headers.get("Transfer-Encoding")
+            if (self.path not in {"/v1/execute","/v1/verify"} or self.headers.get("Transfer-Encoding")
                 or len(self.headers.get_all("Content-Length",[])) != 1
                 or self.headers.get("Content-Type") != "application/json"):
                 raise ValueError()
@@ -115,7 +115,12 @@ class Handler(BaseHTTPRequestHandler):
                 for name in ("pr10-executor-scope","pr10-executor-deployment-fields")}:
                 raise ValueError("executor_guards_invalid")
             executor = ControlledExecutor(async_sessionmaker(engine,expire_on_commit=False),api,policy,settings,guards=guards)
-            await executor.execute(execution_id,token)
+            if self.path=="/v1/verify":
+                from app.verification.processor import VerificationProcessor
+                async with asyncio.timeout(65):
+                    await VerificationProcessor(async_sessionmaker(engine,expire_on_commit=False),api,policy,settings,guards=guards).verify(execution_id,token)
+            else:
+                await executor.execute(execution_id,token)
         finally:
             await engine.dispose()
 

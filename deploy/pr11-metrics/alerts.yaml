@@ -1,0 +1,85 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: pr11-synthetic-probe
+  namespace: k8sagentsystem
+  labels:
+    prometheus: k8s
+    role: alert-rules
+spec:
+  groups:
+  - name: pr11-synthetic-probe
+    interval: 15s
+    rules:
+    - record: k8sagent_original_alert_firing
+      expr: clamp_max(((sum(rate(pr11_probe_requests_total{namespace="k8sagentsystem",service="pr11-health-probe",result="error"}[60s]))/sum(rate(pr11_probe_requests_total{namespace="k8sagentsystem",service="pr11-health-probe"}[60s])))
+        > bool 0.01) + ((histogram_quantile(0.95,sum by(le)(rate(pr11_probe_duration_seconds_bucket{namespace="k8sagentsystem",service="pr11-health-probe"}[60s]))))
+        > bool 0.25),1) and on() (count(pr11_probe_requests_total{namespace="k8sagentsystem",service="pr11-health-probe"})
+        == 2 and count(pr11_probe_duration_seconds_bucket{namespace="k8sagentsystem",service="pr11-health-probe"}) == 11 and
+        count(pr11_probe_last_completed_timestamp_seconds{namespace="k8sagentsystem",service="pr11-health-probe"}) == 1 and
+        count(up{namespace="k8sagentsystem",service="pr11-health-probe"}) == 1 and min(up{namespace="k8sagentsystem",service="pr11-health-probe"})
+        == 1 and min(count_over_time(pr11_probe_requests_total{namespace="k8sagentsystem",service="pr11-health-probe"}[60s]))
+        >= 3 and min(count_over_time(pr11_probe_duration_seconds_bucket{namespace="k8sagentsystem",service="pr11-health-probe"}[60s]))
+        >= 3 and sum(increase(pr11_probe_requests_total{namespace="k8sagentsystem",service="pr11-health-probe"}[60s])) >=
+        20 and (sum(rate(pr11_probe_requests_total{namespace="k8sagentsystem",service="pr11-health-probe",result="error"}[60s]))/sum(rate(pr11_probe_requests_total{namespace="k8sagentsystem",service="pr11-health-probe"}[60s])))
+        >= 0 and (sum(rate(pr11_probe_requests_total{namespace="k8sagentsystem",service="pr11-health-probe",result="error"}[60s]))/sum(rate(pr11_probe_requests_total{namespace="k8sagentsystem",service="pr11-health-probe"}[60s])))
+        <= 1 and (histogram_quantile(0.95,sum by(le)(rate(pr11_probe_duration_seconds_bucket{namespace="k8sagentsystem",service="pr11-health-probe"}[60s]))))
+        >= 0)
+      labels: &id001
+        namespace: k8sagentsystem
+        app: pr10-test-web
+    - record: k8sagent_health_source_age_seconds
+      expr: max(label_replace(time()-timestamp(pr11_probe_requests_total{namespace="k8sagentsystem",service="pr11-health-probe"}),"signal","requests","",".*")
+        or label_replace(time()-timestamp(pr11_probe_duration_seconds_bucket{namespace="k8sagentsystem",service="pr11-health-probe"}),"signal","latency","",".*")
+        or label_replace(time()-pr11_probe_last_completed_timestamp_seconds{namespace="k8sagentsystem",service="pr11-health-probe"},"signal","heartbeat","",".*")
+        or label_replace(time()-timestamp(pr11_probe_last_completed_timestamp_seconds{namespace="k8sagentsystem",service="pr11-health-probe"}),"signal","scrape","",".*")
+        or label_replace(time()-timestamp(up{namespace="k8sagentsystem",service="pr11-health-probe"}),"signal","up","",".*")
+        or label_replace(time()-timestamp(k8sagent_original_alert_firing{namespace="k8sagentsystem",app="pr10-test-web"}),"signal","alert","",".*"))
+        and on() (count(pr11_probe_requests_total{namespace="k8sagentsystem",service="pr11-health-probe"}) == 2 and count(pr11_probe_duration_seconds_bucket{namespace="k8sagentsystem",service="pr11-health-probe"})
+        == 11 and count(pr11_probe_last_completed_timestamp_seconds{namespace="k8sagentsystem",service="pr11-health-probe"})
+        == 1 and count(up{namespace="k8sagentsystem",service="pr11-health-probe"}) == 1 and min(up{namespace="k8sagentsystem",service="pr11-health-probe"})
+        == 1 and min(count_over_time(pr11_probe_requests_total{namespace="k8sagentsystem",service="pr11-health-probe"}[60s]))
+        >= 3 and min(count_over_time(pr11_probe_duration_seconds_bucket{namespace="k8sagentsystem",service="pr11-health-probe"}[60s]))
+        >= 3 and sum(increase(pr11_probe_requests_total{namespace="k8sagentsystem",service="pr11-health-probe"}[60s])) >=
+        20 and (sum(rate(pr11_probe_requests_total{namespace="k8sagentsystem",service="pr11-health-probe",result="error"}[60s]))/sum(rate(pr11_probe_requests_total{namespace="k8sagentsystem",service="pr11-health-probe"}[60s])))
+        >= 0 and (sum(rate(pr11_probe_requests_total{namespace="k8sagentsystem",service="pr11-health-probe",result="error"}[60s]))/sum(rate(pr11_probe_requests_total{namespace="k8sagentsystem",service="pr11-health-probe"}[60s])))
+        <= 1 and (histogram_quantile(0.95,sum by(le)(rate(pr11_probe_duration_seconds_bucket{namespace="k8sagentsystem",service="pr11-health-probe"}[60s]))))
+        >= 0) and on() (count(k8sagent_original_alert_firing{namespace="k8sagentsystem",app="pr10-test-web"}) == 1) and on()
+        (max(pr11_probe_last_completed_timestamp_seconds{namespace="k8sagentsystem",service="pr11-health-probe"}) <= time())
+      labels: *id001
+    - alert: PR11SyntheticProbeUnhealthy
+      expr: k8sagent_original_alert_firing{namespace="k8sagentsystem",app="pr10-test-web"} == 1
+      for: 30s
+      labels:
+        severity: warning
+        namespace: k8sagentsystem
+        target: pr10-test-web
+        signal_source: synthetic-probe
+      annotations:
+        summary: PR11 isolated synthetic HTTP probe error rate or latency is high
+    - alert: PR11SyntheticProbeDataUnavailable
+      expr: 'absent(up{namespace="k8sagentsystem",service="pr11-health-probe"})
+
+        or up{namespace="k8sagentsystem",service="pr11-health-probe"} != 1
+
+        or absent(pr11_probe_last_completed_timestamp_seconds{namespace="k8sagentsystem",service="pr11-health-probe"})
+
+        or (time() - pr11_probe_last_completed_timestamp_seconds{namespace="k8sagentsystem",service="pr11-health-probe"})
+        > 30
+
+        or (time() - timestamp(pr11_probe_last_completed_timestamp_seconds{namespace="k8sagentsystem",service="pr11-health-probe"}))
+        > 30
+
+        or absent(sum(increase(pr11_probe_requests_total{namespace="k8sagentsystem",service="pr11-health-probe"}[60s])))
+
+        or sum(increase(pr11_probe_requests_total{namespace="k8sagentsystem",service="pr11-health-probe"}[60s])) < 20
+
+        '
+      for: 30s
+      labels:
+        severity: warning
+        namespace: k8sagentsystem
+        target: pr10-test-web
+        signal_source: synthetic-probe
+      annotations:
+        summary: PR11 synthetic probe data is missing, stale, unreachable or has insufficient traffic

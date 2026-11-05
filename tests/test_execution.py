@@ -33,7 +33,7 @@ from test_cluster_validator import API
 
 
 @pytest.fixture
-async def execution_ready(validation_db,security,monkeypatch,request):
+async def execution_ready(validation_db,security,monkeypatch,request,tmp_path):
     ns, cluster = "k8sagentsystem", "test-cluster"
     config=replace(security,cluster=cluster,namespaces=(ns,))
     monkeypatch.setattr(approvals.SecuritySettings,"from_environment",classmethod(lambda cls:config))
@@ -42,7 +42,13 @@ async def execution_ready(validation_db,security,monkeypatch,request):
         "EXECUTION_ALLOWED_NAMESPACES":ns,"EXECUTION_ALLOWED_TARGETS":"api"}.items():monkeypatch.setenv(key,value)
     monkeypatch.delenv("OPERATION_POLICY_FILE",raising=False)
     monkeypatch.delenv("APPROVAL_POLICY_FILE",raising=False)
-    restart=getattr(request,"param",False)
+    options=getattr(request,"param",False)
+    restart=options.get("restart",False) if isinstance(options,dict) else options
+    compensation=options.get("compensation",False) if isinstance(options,dict) else False
+    if compensation:
+        policy_file=tmp_path/'approval-policy.json'
+        policy_file.write_text(json.dumps({"allow_restore_replicas":True}))
+        monkeypatch.setenv("APPROVAL_POLICY_FILE",str(policy_file))
     draft=CommandPlanDraft.model_validate_json(json.dumps(candidate(restart=restart).model_dump(mode="json")).replace("social-network",ns))
     now=datetime.now(UTC)
     target={"kind":"Deployment","name":"api","namespace":ns,"uid":"uid-1","resource_version":"123",
@@ -80,7 +86,7 @@ async def execution_ready(validation_db,security,monkeypatch,request):
     app=application(validation_db,ready,observer=Observer())
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://127.0.0.1") as client:
         await authenticate(client)
-        prefix,item,_=await request_approval(client,ready)
+        prefix,item,_=await request_approval(client,ready,**({"compensation":"restore_pre_execution_replicas"} if compensation else {}))
         response=await client.post(prefix+f"/approvals/{item['id']}/approve",json=decision_body(item,2))
         assert response.status_code==200,response.text
         payload={"request_id":str(uuid4()),"control_revision":3,"approval_binding_hash":item["binding_hash"],"reason":"execute isolated target"}

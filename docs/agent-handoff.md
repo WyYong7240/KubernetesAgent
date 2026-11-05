@@ -1,6 +1,30 @@
+> 2026-11-05 PR11 本地归档：本说明随独立 PR11 提交保存，迁移 head 为 `20261031_0014`；独立快照回归519 passed、真实 PostgreSQL 专项31 passed、前端构建通过。提交范围及证据保留方式见 [本地归档核对](pr11-local-commit-20261105.md)。PR11 已知例外继续保留。
+
+> 2026-11-05 当前项目状态：**PR11 验收完成，已知例外保留**。按用户决定暂不处理受控试点问题；真实模型诊断链路已跑通，但模型只生成只读调查候选，修复闭环0/1，不改记为实测通过。日志截断/证据不足、负向浏览器和恢复专项剩余覆盖详见 [验收收尾与例外清单](pr11-acceptance-closeout-20261105.md)。本轮只同步文档，README不改，生产写入/有限自动执行未启用。下方旧日期内容为历史记录，以本条收尾状态为准。
+
+> 2026-11-04 20:48：第五阶段受控503试点已实际运行。真实模型诊断/Checkpoint/结果导入通过，但只生成只读调查候选，修复闭环0/1，不标PR11通过。故障已人工撤销；executor0、Deny、目标4/4，失败和模型结果保留。见 [第五阶段记录](pr11-stage5-acceptance.md)。
+
+> 2026-11-04 第五阶段增量：整库一致快照隔离恢复、六项受限身份检查、真实 MCP 观察的恢复库人工处置 API，以及非空模拟 Checkpoint 恢复重放已完成。真实事件/模型执行闭环、负向浏览器及受限 Checkpoint 身份复验仍待完成。见 [第五阶段记录](pr11-stage5-acceptance.md)。
+
+> 2026-11-04：第四阶段真实集群异常矩阵 **17/17 通过，逐项收尾通过**。最终核对执行器0、启动锁Deny、目标4/4，临时故障策略撤回。恢复期限缺陷已修复并实机复验；历史失败保留。详见 [第四阶段验收记录](pr11-stage4-acceptance.md)。第五阶段真实事件/模型诊断、负向界面/人工处置及一致备份恢复尚未验收，PR11 不标整体验收完成。
+
 # KubernetesAgent 开发交接说明
 
-2026-10-31 PR10 当前交接：先读 [PR10 实现与启用](pr10-execution.md)。工作区执行器/账本/API/UI/互斥/恢复与部署清单已实现；远端接入已恢复，独立测试对象真实扩容、重启、提交前后取消及响应丢失恢复均通过，账本保留。结束时恢复启动锁，executor 缩为 0，测试目标留在 4 副本；未迁移业务库，业务写入仍关闭。PR9 已在本地提交 `8df5805`，下文“尚未提交”为历史状态；PR10 已本地提交（本记录随 PR10 提交），PR11 未实现。
+2026-11-03 最新验收：SSH 已接通，镜像权限和 Windows/Linux 健康契约解析问题已修复；真实 Pod 预检、12项准入、5项mTLS门禁，以及真实 API→审批→执行→持续健康链路通过（12次采样，361.55秒，RESOLVED且释放互斥，补偿0）。浏览器真实账本展示已复验并修正完成状态标题，前端构建通过。收尾 executor 0、启动锁 Deny、目标4/4；凭据不入库、README未修改。失败/补偿矩阵、真实事件/模型试点和一致备份恢复仍未完成，PR11不标整体验收通过。详见 [最新验收记录](pr11-acceptance-20261103.md)。
+
+以下段落为此前进度记录：
+
+2026-11-03 最新阻点：刷新镜像 `sha256:31d562c2...c3a5a5` 已 staged，但真实 Pod 在导入时报 `ModuleNotFoundError: app.security.database`（已通过只读 MCP 取得日志），不是预检通过；executor 0/锁 Deny/数据库会话保留。已更新 `dist/pr11-pod-preflight.tar.gz` 补导入阶段路径/权限/模块来源诊断，等待用户回传新 JSON，无需盲目重建。后续 Dockerfile 加非 root import/CA smoke check，尚未实际构建。详见 [executor 记录](pr11-executor-handoff-20261103.md)。
+
+2026-11-03 最新：真实 Pod 只读预检已成功（数据库/TLS/Kube GET/HTTPS collector），保持 executor 0/锁 Deny。但旧镜像仍含已独立确认的 Prometheus 毫秒舍入误拒绝问题；已交付 `dist/pr11-runtime-refresh.tar.gz` 组合刷新包，合并修正重建→摘要校验→containerd 导入→模板更新→Pod 复检，不改数据库或启动服务。待用户返回 `pr11-runtime-refresh.json` 后进入真实准入与 mTLS 阶段；完整验收未完成，详见 [最新 executor 协同](pr11-executor-handoff-20261103.md)。
+
+2026-11-03 executor 后续：用户已完成 BuildKit 构建及 master 节点 containerd k8s.io 导入，固定 manifest digest `14419b74...7d10` 核对通过。当前交付 [启动锁下预配置步骤](pr11-executor-handoff-20261103.md)，待用户回传 stage JSON；只配置 PR11 guard、精确指标出口和 0 副本镜像模板。隔离数据库/受限角色/备份及真实执行矩阵仍待完成，不得先启动 executor 或移除 bootstrap lock。
+
+2026-11-03 最新协同入口：[PR11 executor 接入准备](pr11-executor-handoff-20261103.md)。用户已完成探针、发现 RBAC、告警/记录规则和临时 HTTPS 入口接入；真实查询五项健康信号各唯一且有效，规则 health=ok。已交付仅构建镜像的源代码包，待用户回传构建结果；PR11 executor/隔离数据库/准入与写入演练尚未部署，不标整体验收通过。README 未修改。
+
+2026-11-01 PR11 已开始验收，首读 [当前验收记录与服务器协同](pr11-acceptance-20261101.md)。本轮默认全集独立复验 507 passed、2 skipped、183 deselected；真实 PostgreSQL 执行/验证专项 18 passed，前端构建及本地 CEL 106 次检查通过，真实只读上下文采集 complete。首轮默认回归出现一项 TLS 无证书探针不确定失败，单项与全集复跑通过，首轮证据保留，根因未确认。SSH 现有密钥认证失败，用户选择在服务器执行 `tools/pr11_server_preflight.py` 并交回 JSON；业务指标、HTTPS 接入及真实故障试点尚未完成，不标 PR11 整体验收通过。
+
+2026-10-31 当前交接：PR10 已提交 `82911ea`，代码与隔离集群验收完成。PR11 核心代码现已接通：持久健康队列、Kubernetes/Prometheus 采集、基线与三态判定、受限一次补偿/逆向 dry-run、人工互斥释放、API/UI、运行指标及迁移 `20261031_0014`；当前工作区未提交、未部署。默认回归批次 505 passed、181 skipped，真实 PostgreSQL 专项 31 passed，前端构建和 CEL 106 次检查通过；最终增量专项见 [PR11 实施计划](pr11-implementation-plan.md)。实现与启用详见 [PR11 交付说明](pr11-verification.md)。真实事件/模型/健康与失败补偿试点、指标源接入、备份恢复和浏览器实机验收仍未完成，不标 PR11 整体验收通过；业务写入仍关闭，README 本轮未改。历史 PR10 收尾为启动锁恢复、executor 0 副本、目标 4 副本，非本轮实时观察。下文旧进度为历史记录。
 
 2026-10-31 PR9 工作区已实现并验证：首读 [PR9 实现与验收](pr9-acceptance.md)。审批、失效恢复、API/UI 和 PR8 衔接已落地；真实 sandbox/dry-run/MCP 的两个方案到 APPROVED 且目标不变。尚未提交或部署业务环境，执行仍关闭。下方“仅设计”是历史进度。
 

@@ -56,6 +56,8 @@ def create_app(settings: Settings | None = None, *, security: SecuritySettings |
     from app.api.approvals import router as approvals_router
     from app.api.executions import router as executions_router
     app.include_router(executions_router)
+    from app.api.runtime_metrics import router as runtime_metrics_router
+    app.include_router(runtime_metrics_router)
     app.include_router(approvals_router)
     from app.api.interaction import router as interaction_router
     app.include_router(interaction_router)

@@ -283,6 +283,8 @@ async def test_real_runtime_role_cannot_mutate_audit_but_can_append(database):
             await connection.execute(text(f'GRANT UPDATE (state,last_sequence,closed_at) ON "{schema}".approval_states TO "{role}"'))
             await connection.execute(text(f'REVOKE UPDATE, DELETE, TRUNCATE, TRIGGER ON "{schema}".execution_runs FROM "{role}"'))
             await connection.execute(text(f'GRANT UPDATE (status,active,generation,sequence,lease_token,lease_expires_at,error_code) ON "{schema}".execution_runs TO "{role}"'))
+            await connection.execute(text(f'REVOKE UPDATE, DELETE, TRUNCATE, TRIGGER ON "{schema}".verification_runs FROM "{role}"'))
+            await connection.execute(text(f'GRANT UPDATE (status,next_sample_at,deadline,started_at,lease_token,lease_expires_at,generation,compensation_attempts,recovery,result) ON "{schema}".verification_runs TO "{role}"'))
         runtime_engine = create_async_engine(admin_engine.url.set(username=role,password=password), connect_args={"server_settings":{"search_path":schema}})
         await validate_runtime_database(runtime_engine)
         from app.agent_service.graph import postgres_checkpointer

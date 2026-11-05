@@ -1,0 +1,56 @@
+name: Control plane checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  default:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -e '.[dev]'
+      - run: pytest -m 'not postgres' -q
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-isolated-test
+          POSTGRES_DB: k8sagent_test
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql+asyncpg://postgres:ci-isolated-test@localhost:5432/k8sagent_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -e '.[dev]'
+      - run: pytest -m postgres -q
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: k8sAgentUI/package-lock.json
+      - run: npm ci && npm run build
+        working-directory: k8sAgentUI
+  isolated-health:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, pr11-isolated]
+    environment: pr11-isolated
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m pytest tests/test_verification_live.py -q
+        env:
+          PR11_LIVE_VERIFICATION: '1'
+    # Runner must supply isolated schema, existing execution ID, restricted DB URL
+    # and mTLS configuration locally. Never substitute production credentials.

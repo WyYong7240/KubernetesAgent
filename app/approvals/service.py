@@ -84,7 +84,7 @@ async def close(session, order, *, reason, action="INVALIDATED", actor=None, key
     return True
 
 
-async def evaluate(session, order, request, state, *, config=None, execution=None):
+async def evaluate(session, order, request, state, *, config=None, execution=None, recovery=False):
     if execution is None and order.status == WorkOrderStatus.EXECUTING:
         from app.execution.models import ExecutionRun
         execution = await session.scalar(select(ExecutionRun).where(ExecutionRun.approval_id == request.id,
@@ -114,14 +114,15 @@ async def evaluate(session, order, request, state, *, config=None, execution=Non
             reason = "binding_changed"
         elif utc(request.expires_at) <= now:
             reason = "report_expired"
-        elif order.status != WorkOrderStatus.PENDING_APPROVAL and not (execution and order.status == WorkOrderStatus.EXECUTING):
+        elif order.status != WorkOrderStatus.PENDING_APPROVAL and not (execution and (
+            order.status == WorkOrderStatus.EXECUTING or recovery and order.status == WorkOrderStatus.VERIFYING)):
             reason = "canceled" if order.status == WorkOrderStatus.CANCELED else "binding_changed"
         elif order.control_revision != events[-1].resulting_control_revision:
             reason = "control_changed"
         elif load_policy().digest != b["approval_policy_digest"]:
             reason = "policy_changed"
         elif (not row or row.status != "PASSED" or row.binding != b["validation_binding"]
-            or not await check_binding(session, order, row, now, executing=execution is not None) or not plan or stored_plan_hash(plan) != plan.plan_hash):
+            or not await check_binding(session, order, row, now, executing=execution is not None, recovery=recovery) or not plan or stored_plan_hash(plan) != plan.plan_hash):
             reason = "binding_changed"
         else:
             sandbox, dry = await report_pair(session, row)

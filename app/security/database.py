@@ -11,7 +11,7 @@ UNSAFE_IDENTITY_SQL = """current_user <> session_user OR
             OR has_table_privilege(c.oid,'UPDATE') OR has_table_privilege(c.oid,'DELETE')
             OR has_table_privilege(c.oid,'TRUNCATE') OR has_table_privilege(c.oid,'TRIGGER')))
     OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-        WHERE n.nspname=current_schema() AND c.relname IN ('validation_requests','approval_states','execution_runs')
+        WHERE n.nspname=current_schema() AND c.relname IN ('validation_requests','approval_states','execution_runs','verification_runs')
         AND (pg_has_role(current_user,c.relowner,'MEMBER') OR has_table_privilege(c.oid,'DELETE')
             OR has_table_privilege(c.oid,'TRUNCATE') OR has_table_privilege(c.oid,'TRIGGER')))
     OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
@@ -35,6 +35,13 @@ async def validate_runtime_database(engine):
             OR to_regclass('approval_states') IS NULL
             OR to_regclass('execution_runs') IS NULL
             OR to_regclass('execution_events') IS NULL
+            OR to_regclass('verification_runs') IS NULL
+            OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname=current_schema() AND c.relname='verification_runs'
+                AND (has_column_privilege(c.oid,'binding','UPDATE') OR has_column_privilege(c.oid,'execution_id','UPDATE')))
+            OR (SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+                JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema()
+                AND t.tgenabled='O' AND t.tgname IN ('pr11_verification_identity','pr11_verification_no_truncate')) <> 2
             OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
                 WHERE n.nspname=current_schema() AND c.relname='execution_runs'
                 AND (has_column_privilege(c.oid,'binding','UPDATE') OR has_column_privilege(c.oid,'approval_id','UPDATE')
@@ -49,7 +56,7 @@ async def validate_runtime_database(engine):
                     'pr9_approval_events_append_only','pr9_state_identity','pr9_state_no_truncate')) <> 4
         """))
         if unsafe:
-            raise ValueError("Unsafe runtime database role or missing PR7/PR8/PR9/PR10 migration; apply dedicated runtime grants")
+            raise ValueError("Unsafe runtime database role or missing PR7/PR8/PR9/PR10/PR11 migration; apply dedicated runtime grants")
 
 
 async def validate_checkpoint_connection(connection):

@@ -28,6 +28,7 @@ def response_evidence(before, response, expected):
         raise ValueError("unexpected_response_spec")
     # Retain target-only snapshots; credentials and unrelated API response bodies never enter evidence.
     snapshot = lambda obj: {"uid":obj["metadata"]["uid"],"resource_version":obj["metadata"]["resourceVersion"],
+        "spec_hash":digest(obj["spec"]),
         "generation":obj["metadata"].get("generation"),"replicas":obj["spec"].get("replicas"),
         "restarted_at":obj["spec"].get("template",{}).get("metadata",{}).get("annotations",{}).get("kubectl.kubernetes.io/restartedAt"),
         "available_replicas":obj.get("status",{}).get("availableReplicas")}
@@ -85,6 +86,16 @@ class ControlledExecutor:
                     raise ValueError("execution_request_changed")
             facts = await asyncio.to_thread(collect, self.api, spec, expected, time.monotonic()+30)
             check_facts(facts, spec, binding, policy)
+            from app.verification.config import execution_service
+            from app.verification.collector import HealthCollector
+            service = execution_service(sealed)
+            health = None
+            if service:
+                async with asyncio.timeout(40):
+                    baseline = await HealthCollector(self.api).collect(expected["path"],service)
+                if baseline.target_uid != sealed.target_uid or baseline.spec_hash != digest(facts["target"]["spec"]):
+                    raise ValueError("baseline_target_changed")
+                health = {"service":service.model_dump(mode="json"),"baseline":baseline.model_dump(mode="json")}
         except Exception:
             async with self.sessions.begin() as session:
                 order, run = await locked(session, execution_id)
@@ -110,14 +121,19 @@ class ControlledExecutor:
             now = await WorkOrderService(session)._database_now()
             if run.status != "SUBMITTING" or run.lease_token != token:
                 return "stale_fence"
+            latest_service=execution_service(run)
             if (utc(run.lease_expires_at) <= now or not await eligible(session, order, run, settings=self.settings)
-                or self.policy().policy_digest != policy.policy_digest):
+                or self.policy().policy_digest != policy.policy_digest
+                or (latest_service.model_dump(mode="json") if latest_service else None)
+                   != (health["service"] if health else None)):
                 await finish(session, order, run, "REJECTED", error="write_gate_closed")
                 return "REJECTED"
             try:
                 response = await asyncio.to_thread(self.api.request, "PATCH", expected["path"],
                     deadline=time.monotonic()+8, query={"fieldValidation":"Strict"}, body=expected["body"])
                 evidence = response_evidence(facts["target"], response, expected)
+                if health:
+                    evidence["health"] = health
             except Rejected as error:
                 if error.code in {"target_conflict","api_forbidden","api_invalid","target_missing","api_unauthenticated"}:
                     await finish(session, order, run, "REJECTED", error=error.code)

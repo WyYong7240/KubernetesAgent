@@ -49,6 +49,14 @@ async def test_mtls_id_fence_and_no_client_denial(endpoint):
     assert len(calls)==1
 
 
+async def test_verification_uses_same_mtls_id_and_fence_only(endpoint):
+    directory,port,calls=endpoint
+    adapter=HTTPSExecutor(ExecutionSettings(url=f'https://localhost:{port}/v1/execute',cert_dir=str(directory)))
+    execution_id,token=uuid4(),uuid4()
+    await adapter.verify(execution_id,token)
+    assert calls==[(execution_id,token)]
+
+
 @pytest.mark.parametrize('url',['http://localhost/v1/execute','https://localhost/other','https://name:password@localhost/v1/execute','https://localhost/v1/execute?target=other'])
 def test_executor_rejects_unowned_routes(url,tmp_path):
     with pytest.raises(ValueError):HTTPSExecutor(ExecutionSettings(url=url,cert_dir=str(tmp_path)))

@@ -98,7 +98,7 @@ async def test_dedicated_executor_role_uses_only_minimal_grants(database,validat
     runtime=None
     async with admin.begin() as c:
         await c.execute(text(f'CREATE ROLE "{role}" LOGIN PASSWORD \x27{password}\x27'))
-        sql=(Path(__file__).resolve().parents[1]/'deploy/pr10-executor-grants.sql').read_text()
+        sql=(Path(__file__).resolve().parents[1]/'deploy/pr10-executor-grants.sql').read_text()+"\n"+(Path(__file__).resolve().parents[1]/'deploy/pr11-runtime-grants.sql').read_text()
         sql='\n'.join(line for line in sql.splitlines() if not line.startswith('--'))
         sql=sql.replace(':"schema_name"','"'+schema+'"').replace(':"runtime_role"','"'+role+'"')
         for statement in sql.split(';'):

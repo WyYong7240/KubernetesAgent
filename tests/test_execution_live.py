@@ -47,7 +47,8 @@ async def target_document(config, namespace, name):
 
 
 @pytest.mark.parametrize('restart', [os.getenv('PR10_LIVE_ACTION') == 'restart'])
-async def test_live_manual_api_to_executor_applied(database, monkeypatch, restart, security):
+async def test_live_manual_api_to_executor_applied(database, monkeypatch, restart, security,
+                                                 compensation='none', approval_expires_at=None):
     assert os.getenv('PR10_LIVE_ACTION','scale') in {'scale','restart'}
     scenario=os.getenv('PR10_LIVE_SCENARIO','normal')
     assert scenario in {'normal','cancel_before','cancel_after','response_lost'}
@@ -109,6 +110,17 @@ async def test_live_manual_api_to_executor_applied(database, monkeypatch, restar
                 operation_binding=operation_binding(draft.command_spec, policy)))
         plan.plan_hash = plan_hash = stored_plan_hash(plan)
         session.add(plan)
+    return await execute_prepared_plan(database, security, config, before, order, plan,
+        restart=restart, compensation=compensation, approval_expires_at=approval_expires_at)
+
+
+async def execute_prepared_plan(database, security, config, before, order, plan, *,
+                                restart=False, compensation='none', approval_expires_at=None):
+    """Validate and execute an existing accepted plan; never constructs a candidate."""
+    namespace, name = 'k8sagentsystem', 'pr10-test-web'
+    sessions = database[0]
+    plan_hash = plan.plan_hash
+    scenario = os.getenv('PR10_LIVE_SCENARIO', 'normal')
     # In-process isolated API, never changes auth or processes of the deployed workbench.
     app = create_app(Settings(environment='test'), security=replace(security,
         cluster=config.cluster_id, namespaces=(namespace,)))
@@ -118,7 +130,7 @@ async def test_live_manual_api_to_executor_applied(database, monkeypatch, restar
         await authenticate(client)
         prefix = f'/api/v1/work-orders/{order.id}'
         response = await client.post(f'{prefix}/plans/{plan.id}/validate', json=dict(request_id=str(uuid4()),
-            plan_version=1, plan_hash=plan_hash, control_revision=1, reason='PR10 live acceptance'))
+            plan_version=plan.version, plan_hash=plan_hash, control_revision=order.control_revision, reason='PR10 live acceptance'))
         assert response.status_code == 202, response.text
         job_id = response.json()['id']
         assert await worker.run_once()
@@ -127,7 +139,7 @@ async def test_live_manual_api_to_executor_applied(database, monkeypatch, restar
         assert body['items'][0]['status'] == 'WAITING_DRY_RUN', body['items'][0]['error_code']
         assert not await worker.run_once()  # Manual dry-run gate is real.
         response = await client.post(f'{prefix}/validations/{job_id}/start', json=dict(request_id=str(uuid4()),
-            control_revision=1, reason='Explicit dry-run acceptance'))
+            control_revision=order.control_revision, reason='Explicit dry-run acceptance'))
         assert response.status_code == 200, response.text
         assert await worker.run_once()
         body = (await client.get(prefix + '/validations')).json()
@@ -137,12 +149,14 @@ async def test_live_manual_api_to_executor_applied(database, monkeypatch, restar
         c=approval_view['request_candidates'][0]
         fields={k:c[k] for k in ('plan_version','plan_hash','sandbox_report_id','dry_run_report_id')}
         response=await client.post(prefix+f'/validations/{job_id}/approvals',json={**fields,
-            'request_id':str(uuid4()),'control_revision':1,'reason':'PR10 exact approval acceptance'})
+            'request_id':str(uuid4()),'control_revision':order.control_revision,'reason':'Isolated exact approval acceptance',
+            'compensation':compensation,
+            **({'expires_at':approval_expires_at} if approval_expires_at else {})})
         assert response.status_code==201,response.text
         item=response.json()
         response=await client.post(prefix+f"/approvals/{item['id']}/approve",json={
-            'request_id':str(uuid4()),'control_revision':2,'reason':'Reviewed exact target and reports',
-            'approval_binding_hash':item['binding_hash'],'plan_version':1,'plan_hash':plan_hash})
+            'request_id':str(uuid4()),'control_revision':order.control_revision+1,'reason':'Reviewed exact target and reports',
+            'approval_binding_hash':item['binding_hash'],'plan_version':plan.version,'plan_hash':plan_hash})
         assert response.status_code==200,response.text
         assert response.json()['effective_state']=='APPROVED'
         view=(await client.get(prefix+'/executions')).json()
@@ -209,6 +223,7 @@ async def test_live_manual_api_to_executor_applied(database, monkeypatch, restar
     else:
         assert after['spec']['replicas']==before['spec']['replicas']+1
     print(('RESTART' if restart else 'SCALE')+': REAL_PG_API_MTLS_'+scenario.upper()+'_NO_REPEAT')
+    return {'app':app, 'order_id':order.id, 'execution_id':run_id}
 
 
 @pytest.fixture

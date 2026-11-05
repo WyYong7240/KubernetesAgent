@@ -67,7 +67,7 @@ class KubeClient:
         if method not in {"GET", "PATCH"} or not path.startswith("/") or "?" in path or "#" in path:
             raise ValueError("fixed_api_request_required")
         required = {"fieldValidation": "Strict"} if self.execution else {"dryRun": "All", "fieldValidation": "Strict"}
-        if method == "PATCH" and query != required:
+        if method == "PATCH" and query != required and not (self.execution and query == {"dryRun":"All","fieldValidation":"Strict"}):
             raise ValueError("server_dry_run_required")
         remaining = deadline - time.monotonic()
         if remaining <= 0:
