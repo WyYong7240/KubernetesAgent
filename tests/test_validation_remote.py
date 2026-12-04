@@ -142,9 +142,33 @@ async def test_expired_client_certificate_is_rejected(wire, pki):
     csr = directory / 'expired.csr'
     issuer.command(['openssl', 'x509', '-x509toreq', '-in', str(directory / 'client.crt'),
         '-signkey', str(directory / 'client.key'), '-out', str(csr)])
-    issuer.command(['openssl', 'x509', '-req', '-in', str(csr), '-CA', str(directory / 'ca.crt'),
-        '-CAkey', str(directory / 'ca.key'), '-set_serial', '999', '-days', '-1',
-        '-out', str(directory / 'client.crt')])
+    # Use explicit dates with openssl ca, including on versions that reject negative -days.
+    database = directory / 'expired-index.txt'
+    database.touch()
+    serial = directory / 'expired-serial'
+    serial.write_text('03E7\n', encoding='ascii')
+    config = directory / 'expired-ca.cnf'
+    config.write_text(
+        '[issuer]\n'
+        f'database = "{database.as_posix()}"\n'
+        f'serial = "{serial.as_posix()}"\n'
+        'default_md = sha256\n'
+        'policy = client_subject\n'
+        '[client_subject]\n'
+        'commonName = supplied\n'
+        '[client_leaf]\n'
+        'basicConstraints = critical,CA:FALSE\n'
+        'keyUsage = critical,digitalSignature,keyEncipherment\n'
+        'extendedKeyUsage = clientAuth\n',
+        encoding='ascii',
+    )
+    issuer.command([
+        'openssl', 'ca', '-batch', '-notext', '-config', str(config), '-name', 'issuer',
+        '-cert', str(directory / 'ca.crt'), '-keyfile', str(directory / 'ca.key'),
+        '-outdir', str(directory), '-extensions', 'client_leaf',
+        '-startdate', '20000101000000Z', '-enddate', '20000102000000Z',
+        '-in', str(csr), '-out', str(directory / 'client.crt'),
+    ])
     assert (await adapter().validate(ValidationInput.model_validate(fixture()))).error_code == 'adapter_transport_unavailable'
 
 
