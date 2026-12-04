@@ -11,3 +11,13 @@ __pycache__/
 # 环境变量 - 包含敏感信息，不应提交到仓库
 .env
 /.tmp/
+
+# 本地构建、验收和可视化临时产物
+/dist/
+/.archify/
+/.archify-finalize-*.json
+/tools/pr11-server-preflight.json
+*.log
+.venv/
+.ruff_cache/
+.mypy_cache/

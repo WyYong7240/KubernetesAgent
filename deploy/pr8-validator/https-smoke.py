@@ -28,9 +28,9 @@ REQUIRED_CHECKS = frozenset({"server_side_dry_run", "admission_enforced", "targe
 
 def parse_policy(raw):
     value = json.loads(raw)
-    defaults = {"schema_version": 1, "scale_up": {}, "restart": {}, "execution_enabled": False}
+    defaults = {"schema_version": 1, "scale_up": {}, "restart": {}, "resources": {}, "rollback": {}, "execution_enabled": False}
     policy = {**defaults, **value}
-    if (set(policy) != {"schema_version", "policy_version", "cluster_ids", "namespaces", "scale_up", "restart", "execution_enabled"}
+    if (set(policy) != {"schema_version", "policy_version", "cluster_ids", "namespaces", "scale_up", "restart", "resources", "rollback", "execution_enabled"}
             or type(policy["schema_version"]) is not int or policy["schema_version"] != 1
             or policy["execution_enabled"] is not False
             or not isinstance(policy["policy_version"], str)
@@ -46,6 +46,18 @@ def parse_policy(raw):
         if name == "restart" and (rule["max_replicas"], rule["max_increment"]) != (50, 5):
             raise ValueError("Unexpected restart limits")
         policy[name] = rule
+    rule = {"enabled": False, "max_requests_cpu": 250, "max_requests_memory": 128,
+            "max_limits_cpu": 500, "max_limits_memory": 256, **policy["resources"]}
+    if (set(rule) != {"enabled", "max_requests_cpu", "max_requests_memory", "max_limits_cpu", "max_limits_memory"}
+        or type(rule["enabled"]) is not bool or any(type(rule[k]) is not int or not low <= rule[k] <= high
+            for k,low,high in (("max_requests_cpu",10,250),("max_requests_memory",16,128),
+                              ("max_limits_cpu",10,500),("max_limits_memory",16,256)))):
+        raise ValueError("Unexpected resource operation rule")
+    policy["resources"] = rule
+    rule = {"enabled": False, **policy["rollback"]}
+    if set(rule) != {"enabled"} or type(rule["enabled"]) is not bool:
+        raise ValueError("Unexpected revision rule")
+    policy["rollback"] = rule
     return policy
 
 

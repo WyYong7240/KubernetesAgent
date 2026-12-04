@@ -1,0 +1,60 @@
+# Read facts only. This file grants no patch/update/create/delete or token access.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: pr10-executor-read-only
+  namespace: k8sagentsystem
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list]
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get, list]
+  - apiGroups: [""]
+    resources: [pods, resourcequotas, limitranges]
+    verbs: [get, list]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, list]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: pr10-executor-read-only
+  namespace: k8sagentsystem
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: pr10-executor-read-only
+subjects:
+  - kind: ServiceAccount
+    name: pr10-executor
+    namespace: k8sagentsystem
+---
+# Namespace metadata is cluster-scoped: permit only the exact enrolled namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: pr10-executor-namespace-reader
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    resourceNames: [k8sagentsystem]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: pr10-executor-namespace-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: pr10-executor-namespace-reader
+subjects:
+  - kind: ServiceAccount
+    name: pr10-executor
+    namespace: k8sagentsystem

@@ -43,8 +43,15 @@ REGISTRY = MappingProxyType({op.operation_id: op for op in (
     OperationDefinition("deployment.restart", "Deployment 滚动重启", "1.0.0", "restart",
         ("spec.template.metadata.annotations.kubectl.kubernetes.io/restartedAt",), "manual_escalation",
         ("uid", "resource_version", "replicas", "enrolled", "deployment_strategy", "paused", "pdb_disruptions_allowed")),
+    OperationDefinition("deployment.resources", "Deployment 容器资源调整", "1.0.0", "resources",
+        ("spec.template.spec.containers[name].resources.requests.cpu", "spec.template.spec.containers[name].resources.requests.memory",
+         "spec.template.spec.containers[name].resources.limits.cpu", "spec.template.spec.containers[name].resources.limits.memory"),
+        "conditional_resource_compensation", ("uid", "resource_version", "containers", "hpa_enabled", "pdb_disruptions_allowed")),
+    OperationDefinition("deployment.rollback", "Deployment 已验证 Revision 镜像回退", "1.0.0", "rollback",
+        ("spec.template.spec.containers[name].image",), "manual_escalation",
+        ("uid", "resource_version", "verified_revisions", "image_independent_hash", "pdb_disruptions_allowed"), risk_floor="high"),
 )})
-REGISTRY_VERSION = "pr8-operations-v1"
+REGISTRY_VERSION = "pr12-operations-v2"
 
 
 def registry_digest():
@@ -58,7 +65,7 @@ def resolve(spec: CommandSpec) -> OperationDefinition:
     raise ValueError("Unsupported repair operation")
 
 
-def check_operation(draft, facts, *, max_replicas=50, max_increment=5):
+def check_operation(draft, facts, *, max_replicas=50, max_increment=5, rule=None):
     """Fixed action guards shared by planning and validation. Facts are collector-owned."""
     from app.policy.schemas import CommandSpec
     spec = draft.command_spec
@@ -100,6 +107,28 @@ def check_operation(draft, facts, *, max_replicas=50, max_increment=5):
             reasons.append("restart_requires_multiple_replicas")
         if draft.rollback is not None or draft.failure_action != "escalate_manual":
             reasons.append("restart_requires_manual_escalation")
+    elif op.subcommand in {"resources", "rollback"}:
+        from app.operations.templates import baseline_resources, template_guards
+        target = {"uid": facts.uid, "spec": {"containers": list(facts.containers)},
+            "verified_revisions": list(facts.verified_revisions), "image_independent_hash": facts.image_independent_hash}
+        try:
+            template_guards(spec, target, rule)
+            if op.subcommand == "resources":
+                if facts.hpa_enabled is not False:
+                    reasons.append("hpa_managed")
+                expected = CommandSpec(subcommand="resources", namespace=facts.namespace,
+                    resource_kind="Deployment", resource_name=facts.name,
+                    arguments=baseline_resources(target, spec.arguments["container"]))
+                if not draft.rollback or draft.rollback.command_spec != expected or draft.failure_action != "restore_resources":
+                    reasons.append("resource_compensation_required")
+            elif draft.rollback is not None or draft.failure_action != "escalate_manual":
+                reasons.append("revision_requires_manual_escalation")
+        except (ValueError, KeyError, TypeError) as exc:
+            reasons.append(str(exc) if isinstance(exc, ValueError) else "template_snapshot_invalid")
+        if facts.deployment_strategy != "RollingUpdate" or facts.paused is not False or not facts.replicas or facts.replicas < 2:
+            reasons.append("template_change_requires_active_multiple_replicas")
+        if facts.pdb_disruptions_allowed is None or facts.pdb_disruptions_allowed <= 0:
+            reasons.append("pdb_blocks_template_change")
     else:
         reasons.append("unsupported_change")
     return reasons
@@ -126,10 +155,14 @@ def build_dry_run(spec: CommandSpec, target: dict, *, restart_at: datetime) -> d
             raise ValueError("Restart requires fixed timestamp and no extra arguments")
         patch = {"template": {"metadata": {"annotations": {
             "kubectl.kubernetes.io/restartedAt": restart_at.isoformat()}}}}
+    elif op.subcommand in {"resources", "rollback"}:
+        from app.operations.templates import template_guards
+        patch = template_guards(spec, target)
     else:
         raise ValueError("No dry-run builder for this operation")
     return {"method": "PATCH",
         "path": f"/apis/apps/v1/namespaces/{spec.namespace}/deployments/{spec.resource_name}",
-        "content_type": "application/merge-patch+json",
+        "content_type": ("application/strategic-merge-patch+json" if op.subcommand in {"resources", "rollback"}
+                         else "application/merge-patch+json"),
         "query": {"dryRun": "All", "fieldValidation": "Strict"},
         "body": {"metadata": {"uid": target["uid"], "resourceVersion": target["resource_version"]}, "spec": patch}}

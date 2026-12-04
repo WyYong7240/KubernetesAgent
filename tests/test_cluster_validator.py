@@ -374,7 +374,7 @@ def test_deployment_has_projected_short_lived_credentials_and_no_admin_mounts():
 
 def test_thin_image_imports_without_control_plane_database_or_web_packages(tmp_path):
     files = ["app/__init__.py", "app/operations/__init__.py", "app/operations/policy.py",
-             "app/operations/registry.py", "app/policy/schemas.py", "app/context/config.py",
+             "app/operations/registry.py", "app/operations/templates.py", "app/operations/resource_advice.py", "app/operations/constraints.py", "app/policy/schemas.py", "app/context/config.py",
              "app/core/config.py", "app/validation/contracts.py", "server/__init__.py"]
     files += [str(p.relative_to(ROOT)).replace("\\", "/") for p in (ROOT / "server/pr8_validator").glob("*.py")]
     for name in files:

@@ -46,6 +46,9 @@ class TargetFacts:
     evidence_ids: frozenset[str] = frozenset()
     deployment_strategy: str | None = None
     paused: bool | None = None
+    containers: tuple[dict, ...] = ()
+    verified_revisions: tuple[dict, ...] = ()
+    image_independent_hash: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,7 +70,7 @@ def validate_plan(draft: CommandPlanDraft, *, scope: ScopePolicy, facts: TargetF
 
     def outcome():
         return PlanValidation(not reasons, tuple(dict.fromkeys(reasons)), canonical_plan_hash(draft),
-                              draft.intent, risk, normalized, draft.command_spec.subcommand == "restart")
+                              draft.intent, risk, normalized, draft.command_spec.subcommand in {"restart", "rollback"})
 
     try:
         normalized = parse_command(draft.display_command)
@@ -96,6 +99,7 @@ def validate_plan(draft: CommandPlanDraft, *, scope: ScopePolicy, facts: TargetF
 
     risk = "medium"
     max_replicas, max_increment = scope.max_replicas, scope.max_scale_increment
+    rule = None
     try:
         op = resolve(normalized)
         risk = op.risk_floor
@@ -104,8 +108,11 @@ def validate_plan(draft: CommandPlanDraft, *, scope: ScopePolicy, facts: TargetF
             if not policy.permits(scope.cluster_id, normalized.namespace, op.operation_id):
                 reasons.append("operation_policy_denied")
             rule = policy.rule(op.operation_id)
-            max_replicas = min(max_replicas, rule.max_replicas)
-            max_increment = min(max_increment, rule.max_increment)
+            if normalized.subcommand == "scale":
+                max_replicas = min(max_replicas, rule.max_replicas)
+                max_increment = min(max_increment, rule.max_increment)
+        elif normalized.subcommand in {"resources", "rollback"}:
+            reasons.append("explicit_operation_policy_required")
     except ValueError:
         reasons.append("unsupported_change")
     if (facts.kind, facts.name) != (normalized.resource_kind, normalized.resource_name):
@@ -140,7 +147,7 @@ def validate_plan(draft: CommandPlanDraft, *, scope: ScopePolicy, facts: TargetF
     if any(v.threshold < 0 or (v.metric in {"pod_ready_ratio", "error_rate"} and v.threshold > 1)
            for v in draft.verification):
         reasons.append("verification_threshold_invalid")
-    reasons.extend(check_operation(draft, facts, max_replicas=max_replicas, max_increment=max_increment))
+    reasons.extend(check_operation(draft, facts, max_replicas=max_replicas, max_increment=max_increment, rule=rule))
     if draft.risk_level == "high":
         risk = "high"
     return outcome()

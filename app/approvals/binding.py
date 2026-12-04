@@ -57,10 +57,18 @@ async def seal(session, order, row, payload, policy, now):
         raise WorkOrderStateError("report_expired")
     compensation = {"kind":"none"}
     if payload.compensation != "none":
-        if not policy.allow_restore_replicas or b["operation_binding"]["operation_id"] != "deployment.scale_up":
+        operation = b["operation_binding"]["operation_id"]
+        allowed = ((payload.compensation == "restore_pre_execution_replicas" and policy.allow_restore_replicas and operation == "deployment.scale_up")
+                   or (payload.compensation == "restore_pre_execution_resources" and policy.allow_restore_resources and operation == "deployment.resources"))
+        if not allowed:
             raise WorkOrderStateError("compensation_not_allowed")
         compensation = {"kind":payload.compensation, "max_attempts":1,
-            "baseline_replicas":b["snapshot"]["target"]["spec"]["replicas"], "expires_at":expires.isoformat()}
+            "expires_at":expires.isoformat()}
+        if operation == "deployment.scale_up":
+            compensation["baseline_replicas"] = b["snapshot"]["target"]["spec"]["replicas"]
+        else:
+            from app.operations.templates import baseline_resources
+            compensation["baseline_resources"] = baseline_resources(b["snapshot"]["target"], b["command_spec"]["arguments"]["container"])
     return {"schema":"pr9-approval-1", "validation_binding":b,
         "sandbox_report":{"id":str(sandbox.id), "attempt":sandbox.attempt, "content_hash":report_hash(sandbox)},
         "dry_run_report":{"id":str(dry.id), "attempt":dry.attempt, "content_hash":report_hash(dry)},

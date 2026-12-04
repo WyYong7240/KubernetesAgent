@@ -4,7 +4,7 @@ FROM ${BASE_IMAGE}
 RUN python -m pip install --no-cache-dir pydantic==2.12.3 python-dotenv==1.2.1 PyYAML==6.0.3
 WORKDIR /opt/pr8
 COPY app/__init__.py /opt/pr8/app/__init__.py
-COPY app/operations/__init__.py app/operations/registry.py app/operations/policy.py /opt/pr8/app/operations/
+COPY app/operations/__init__.py app/operations/registry.py app/operations/policy.py app/operations/templates.py app/operations/resource_advice.py app/operations/constraints.py /opt/pr8/app/operations/
 COPY app/policy/schemas.py /opt/pr8/app/policy/schemas.py
 COPY app/context/config.py /opt/pr8/app/context/config.py
 COPY app/core/config.py /opt/pr8/app/core/config.py

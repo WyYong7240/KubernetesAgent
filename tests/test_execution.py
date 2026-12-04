@@ -47,12 +47,20 @@ async def execution_ready(validation_db,security,monkeypatch,request,tmp_path):
     compensation=options.get("compensation",False) if isinstance(options,dict) else False
     if compensation:
         policy_file=tmp_path/'approval-policy.json'
-        policy_file.write_text(json.dumps({"allow_restore_replicas":True}))
+        policy_file.write_text(json.dumps({"allow_restore_replicas":True, "allow_restore_resources":True}))
         monkeypatch.setenv("APPROVAL_POLICY_FILE",str(policy_file))
+    if isinstance(options,dict) and options.get("operation_policy"):
+        operation_file=tmp_path/'operation-policy.json'
+        operation_file.write_text(json.dumps(options["operation_policy"]))
+        monkeypatch.setenv("OPERATION_POLICY_FILE",str(operation_file))
     draft=CommandPlanDraft.model_validate_json(json.dumps(candidate(restart=restart).model_dump(mode="json")).replace("social-network",ns))
     now=datetime.now(UTC)
     target={"kind":"Deployment","name":"api","namespace":ns,"uid":"uid-1","resource_version":"123",
             "spec":{"replicas":2,"strategy":{"type":"RollingUpdate"},"paused":False}}
+    if isinstance(options,dict) and options.get("target"):
+        target=deepcopy(options["target"])
+        draft=CommandPlanDraft.model_validate(options["draft"])
+    from app.operations.templates import expected_diff
     facts={"collected_at":now.isoformat(),"enrolled":True,"hpa_enabled":False,"pdb_disruptions_allowed":1}
     async with validation_db.begin() as s:
         from app.security.models import LoginThrottle
@@ -68,9 +76,9 @@ async def execution_ready(validation_db,security,monkeypatch,request,tmp_path):
             "operation":"target","duration_ms":1,"bytes":100}],errors=[],collected_at=now)
         plan=CommandPlan(id=uuid4(),work_order_id=order.id,version=2,run_id=uuid4(),candidate_index=0,
             analysis_generation=1,accepted=True,intent="change",payload={"candidate":draft.model_dump(mode="json"),
-            "normalized":draft.command_spec.model_dump(mode="json"),"risk_level":"medium",
+            "normalized":draft.command_spec.model_dump(mode="json"),"risk_level":draft.risk_level,
             "binding":{"work_order_id":str(order.id),"cluster":cluster,"analysis_generation":1,"attempt_count":0,"context_version":1,"context_hash":"c"*64},
-            "snapshot":{"target":target,"policy_facts":facts},"expected_diff":({"spec.template.metadata.annotations.kubectl.kubernetes.io/restartedAt":"planned rolling restart"} if restart else {"spec.replicas":{"before":2,"after":3}}),
+            "snapshot":{"target":target,"policy_facts":facts},"expected_diff":expected_diff(draft.command_spec,target),
             "policy_version":"pr8-static-1","capability_version":"pr6-offline-v1","operation_binding":operation_binding(draft.command_spec,load_policy())})
         plan.plan_hash=stored_plan_hash(plan)
         s.add_all([context,plan,RootCauseEvent(work_order_id=order.id,source="test",external_event_id=uuid4().hex,schema_version="1.0",
@@ -86,7 +94,7 @@ async def execution_ready(validation_db,security,monkeypatch,request,tmp_path):
     app=application(validation_db,ready,observer=Observer())
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://127.0.0.1") as client:
         await authenticate(client)
-        prefix,item,_=await request_approval(client,ready,**({"compensation":"restore_pre_execution_replicas"} if compensation else {}))
+        prefix,item,_=await request_approval(client,ready,**({"compensation":compensation if isinstance(compensation,str) else "restore_pre_execution_replicas"} if compensation else {}))
         response=await client.post(prefix+f"/approvals/{item['id']}/approve",json=decision_body(item,2))
         assert response.status_code==200,response.text
         payload={"request_id":str(uuid4()),"control_revision":3,"approval_binding_hash":item["binding_hash"],"reason":"execute isolated target"}

@@ -1,0 +1,11 @@
+{
+  "api_server": "https://kubernetes.default.svc:443",
+  "api_ca": "/var/run/pr10-kubernetes/ca.crt",
+  "token_file": "/var/run/pr10-kubernetes/token",
+  "policy_file": "/etc/pr10/policy.json",
+  "guard_directory": "/opt/pr10/guards",
+  "database_url_file": "/var/run/pr10-db/url",
+  "client_ca": "/var/run/pr10-tls/client-ca.crt",
+  "tls_cert": "/var/run/pr10-tls/tls.crt",
+  "tls_key": "/var/run/pr10-tls/tls.key"
+}

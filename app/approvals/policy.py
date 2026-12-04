@@ -15,6 +15,7 @@ class ApprovalPolicy(BaseModel):
     policy_version: str = Field(default="pr9-default-v1", min_length=1, max_length=128)
     require_distinct_approver: bool = False
     allow_restore_replicas: bool = False
+    allow_restore_resources: bool = False
 
     @property
     def digest(self):

@@ -13,6 +13,8 @@ def validate_inverse(api, execution, task, policy, *, deadline):
     target, namespace = facts["target"],facts["namespace"]
     meta,body = target["metadata"],target["spec"]
     grant = execution.binding["approval_binding"]["compensation"]
+    if spec.subcommand == "resources":
+        return validate_resource_inverse(api, execution, task, policy, facts, spec, b, grant, deadline=deadline)
     baseline = grant["baseline_replicas"]
     applied = task.binding["application"]["after"]
     if (meta.get("uid") != execution.target_uid or meta.get("deletionTimestamp")
@@ -49,3 +51,32 @@ def validate_inverse(api, execution, task, policy, *, deadline):
     if digest(facts)!=digest(after):
         raise ValueError("inverse_facts_changed")
     return deepcopy(target),patch
+
+
+def validate_resource_inverse(api, execution, task, policy, facts, spec, binding, grant, *, deadline):
+    from app.operations.templates import baseline_resources, apply_request, patch_api
+    from app.operations.registry import build_dry_run
+    from server.pr8_validator.validation import check_facts
+    from datetime import datetime, timezone
+    target = facts["target"]
+    meta, body = target["metadata"], target["spec"]
+    applied = task.binding["application"]["after"]
+    baseline = baseline_resources(binding["snapshot"]["target"], spec.arguments["container"])
+    if (grant.get("kind") != "restore_pre_execution_resources" or grant.get("baseline_resources") != baseline
+        or meta.get("uid") != execution.target_uid or digest(body) != applied["spec_hash"]
+        or meta.get("generation") != applied["generation"]
+        or not policy.permits(execution.cluster, execution.namespace, "deployment.resources")):
+        raise ValueError("inverse_resource_target_or_grant_changed")
+    snapshot = {**binding["snapshot"]["target"], "resource_version": meta["resourceVersion"],
+                "spec": {"replicas": body["replicas"], "containers": body["template"]["spec"]["containers"]}}
+    inverse = spec.model_copy(update={"arguments": baseline})
+    request = build_dry_run(inverse, snapshot, restart_at=datetime.now(timezone.utc))
+    check_facts(facts, inverse, {**binding, "snapshot": {"target": snapshot}, "dry_run_request": request}, policy)
+    response = patch_api(api, request, deadline=deadline)
+    if (response["metadata"]["uid"] != execution.target_uid
+        or digest(response["spec"]) != digest(apply_request(target, request)["spec"])):
+        raise ValueError("inverse_resource_dry_run_diff")
+    after = collect(api, spec, binding["dry_run_request"], deadline)
+    if digest(facts) != digest(after):
+        raise ValueError("inverse_resource_facts_changed")
+    return deepcopy(target), request["body"]

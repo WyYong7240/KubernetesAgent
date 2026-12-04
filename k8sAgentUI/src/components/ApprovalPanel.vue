@@ -33,7 +33,7 @@ async function send(path, fields) {
 function apply(candidate) {
   send(`validations/${candidate.validation_id}/approvals`,{plan_version:candidate.plan_version,plan_hash:candidate.plan_hash,
     sandbox_report_id:candidate.sandbox_report_id,dry_run_report_id:candidate.dry_run_report_id,
-    compensation:compensation.value && candidate.allow_compensation ? 'restore_pre_execution_replicas':'none'});
+    compensation:compensation.value && candidate.allow_compensation ? (candidate.compensation_kind || 'restore_pre_execution_replicas'):'none'});
 }
 function decide(item,action) {
   const b=item.binding.validation_binding;
@@ -52,7 +52,7 @@ onUnmounted(()=>{generation++;clearInterval(timer);});
       <strong>校验通过，可申请审批 · 方案 v{{candidate.plan_version}}</strong>
       <p>{{candidate.binding.cluster}} / {{candidate.binding.command_spec.namespace}} / {{candidate.binding.command_spec.resource_name}} · 有效至 {{formatTime(candidate.expires_at)}}</p>
       <details><summary>查看封存目标、差异与校验绑定</summary><pre>{{JSON.stringify(candidate.binding,null,2)}}</pre></details>
-      <label v-if="candidate.allow_compensation"><input type="checkbox" v-model="compensation" />明确授权一次恢复执行前副本数（期限不超过本审批）</label>
+      <label v-if="candidate.allow_compensation"><input type="checkbox" v-model="compensation" />明确授权一次恢复执行前{{candidate.compensation_kind === 'restore_pre_execution_resources' ? '容器 CPU/内存' : '副本数'}}（期限不超过本审批）</label>
       <button :disabled="busy" @click="apply(candidate)">申请审批</button>
     </article>
     <article v-for="item in data?.items" :key="item.id">
@@ -64,7 +64,7 @@ onUnmounted(()=>{generation++;clearInterval(timer);});
       <dt>UID / resourceVersion</dt><dd>{{item.binding.validation_binding.snapshot.target.uid}} / {{item.binding.validation_binding.snapshot.target.resource_version}}</dd>
       <dt>方案</dt><dd>v{{item.binding.validation_binding.plan_version}} · {{item.binding.validation_binding.plan_hash}}</dd>
       <dt>事实采集时间</dt><dd>{{formatTime(item.binding.validation_binding.snapshot.policy_facts.collected_at)}}</dd>
-      <dt>补偿授权</dt><dd>{{item.binding.compensation.kind === 'none' ? '无（不得自动反向写入）':'最多一次恢复执行前副本数，受本审批期限限制'}}</dd></dl>
+      <dt>补偿授权</dt><dd>{{item.binding.compensation.kind === 'none' ? '无（不得自动反向写入）':item.binding.compensation.kind === 'restore_pre_execution_resources' ? '最多一次恢复执行前容器 CPU/内存，受本审批期限限制' : '最多一次恢复执行前副本数，受本审批期限限制'}}</dd></dl>
       <details><summary>审阅差异、报告摘要、健康判据及完整授权</summary><pre>{{JSON.stringify(item.binding,null,2)}}</pre></details>
       <details><summary>查看原始校验报告（历史能力说明以产生时间为准）</summary><pre>{{JSON.stringify(item.reports,null,2)}}</pre></details>
       <p v-if="item.last_observation">最近目标观察：{{formatTime(item.last_observation.started_at)}}，执行前仍须重新核验。</p>

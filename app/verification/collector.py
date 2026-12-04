@@ -49,10 +49,15 @@ class HealthCollector:
             or not 0 <= values["source_age_seconds"] <= 60):
             raise ValueError("metrics_invalid")
         metadata, status = target["metadata"], target.get("status",{})
+        from app.operations.templates import image_independent_hash
+        revision = metadata.get("annotations", {}).get("deployment.kubernetes.io/revision", "")
+        revision = int(revision) if isinstance(revision, str) and revision.isdigit() and 0 < int(revision) <= 2**31-1 else None
         # The configured requests query must cover this same longest metric window.
         seconds = service.metric_window_seconds
         end = min(stamps)
         return Observation(collected_at=datetime.now(UTC), source="kubernetes+prometheus",
+            revision=revision, images={c["name"]: c["image"] for c in target["spec"].get("template", {}).get("spec", {}).get("containers", [])},
+            image_independent_hash=image_independent_hash(target["spec"].get("template", {})),
             target_uid=metadata["uid"], generation=metadata["generation"],
             observed_generation=status.get("observedGeneration",0), spec_hash=digest(target["spec"]),
             replicas=target["spec"]["replicas"], updated_replicas=status.get("updatedReplicas",0),

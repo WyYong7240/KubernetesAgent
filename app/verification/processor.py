@@ -115,7 +115,7 @@ class VerificationProcessor:
                         "rollback_applied_business_requires_manual_followup",health=verdict.outcome)
                     return
                 grant=execution.binding["approval_binding"]["compensation"]
-                if verdict.outcome=="unhealthy" and grant.get("kind")=="restore_pre_execution_replicas":
+                if verdict.outcome=="unhealthy" and grant.get("kind") in {"restore_pre_execution_replicas", "restore_pre_execution_resources"}:
                     task.status="COMPENSATING"
                     await record(session,order,execution,"COMPENSATION_QUEUED",health=verdict.model_dump(mode="json"))
                 else:
@@ -175,9 +175,10 @@ class VerificationProcessor:
                 if (task.status!="SUBMITTING" or not await self.authorized(session,order,execution,task,now)
                     or self.policy().policy_digest!=original_policy.policy_digest):
                     raise ValueError("compensation_write_gate_closed")
-                response=await asyncio.to_thread(self.api.request,"PATCH",execution.binding["request"]["path"],
-                    deadline=time.monotonic()+8,query={"fieldValidation":"Strict"},body=patch)
-                evidence=response_evidence(before,response,{"body":patch})
+                from app.operations.templates import patch_api
+                inverse_request={**execution.binding["request"], "body":patch,"query":{"fieldValidation":"Strict"}}
+                response=await asyncio.to_thread(patch_api,self.api,inverse_request,deadline=time.monotonic()+8)
+                evidence=response_evidence(before,response,inverse_request)
                 if not evidence["after"].get("generation"):
                     raise ValueError("compensation_generation_missing")
                 task.recovery={**task.recovery,**evidence}

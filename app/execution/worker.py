@@ -84,29 +84,37 @@ class ExecutionWorker:
         from app.execution.service import start
         from sqlalchemy.exc import IntegrityError
         from app.work_orders.service import WorkOrderStateError
-        try:
-            async with self.sessions.begin() as session:
-                order = await session.scalar(select(WorkOrder).join(ApprovalState,ApprovalState.work_order_id == WorkOrder.id)
-                    .where(WorkOrder.status == WorkOrderStatus.PENDING_APPROVAL,WorkOrder.control_mode == "automatic",
-                        WorkOrder.automation_mode == "approval_required",ApprovalState.state == "APPROVED")
-                    .order_by(WorkOrder.updated_at).with_for_update(of=WorkOrder,skip_locked=True).limit(1))
-                if order is None:
-                    return False
-                state = await session.scalar(select(ApprovalState).where(ApprovalState.work_order_id == order.id,
-                    ApprovalState.closed_at.is_(None)))
-                approval = await session.get(ApprovalRequest,state.approval_id)
-                if not self.settings.permits(approval.binding):
-                    return False
-                result = await evaluate(session,order,approval,state)
-                if not result["binding_valid"] or result["effective_state"] != "APPROVED":
-                    return False
-                payload = Start(request_id=uuid5(NAMESPACE_URL,"pr10-execution:"+str(approval.id)),
-                    control_revision=order.control_revision,approval_binding_hash=approval.binding_hash,
-                    reason="Automatic continuation after exact human approval")
-                await start(session,order,approval,state,payload,SYSTEM,settings=self.settings,automatic=True)
-                return True
-        except (IntegrityError,WorkOrderStateError):
-            return False
+        async with self.sessions() as session:
+            candidates = (await session.scalars(select(WorkOrder.id)
+                .join(ApprovalState, ApprovalState.work_order_id == WorkOrder.id)
+                .where(WorkOrder.status == WorkOrderStatus.PENDING_APPROVAL, WorkOrder.control_mode == "automatic",
+                    WorkOrder.automation_mode == "approval_required", ApprovalState.state == "APPROVED",
+                    ApprovalState.closed_at.is_(None)).order_by(WorkOrder.updated_at, WorkOrder.id).limit(50))).all()
+        # A paused campaign must not starve unrelated eligible services in this scheduling pass.
+        for order_id in candidates:
+            try:
+                async with self.sessions.begin() as session:
+                    order = await session.scalar(select(WorkOrder).where(WorkOrder.id == order_id,
+                        WorkOrder.status == WorkOrderStatus.PENDING_APPROVAL, WorkOrder.control_mode == "automatic",
+                        WorkOrder.automation_mode == "approval_required").with_for_update(skip_locked=True))
+                    if order is None:
+                        continue
+                    state = await session.scalar(select(ApprovalState).where(ApprovalState.work_order_id == order.id,
+                        ApprovalState.closed_at.is_(None)))
+                    approval = await session.get(ApprovalRequest, state.approval_id) if state else None
+                    if not approval or not self.settings.permits(approval.binding):
+                        continue
+                    result = await evaluate(session, order, approval, state)
+                    if not result["binding_valid"] or result["effective_state"] != "APPROVED":
+                        continue
+                    payload = Start(request_id=uuid5(NAMESPACE_URL,"pr10-execution:"+str(approval.id)),
+                        control_revision=order.control_revision,approval_binding_hash=approval.binding_hash,
+                        reason="Automatic continuation after exact human approval")
+                    await start(session,order,approval,state,payload,SYSTEM,settings=self.settings,automatic=True)
+                    return True
+            except (IntegrityError, WorkOrderStateError):
+                continue
+        return False
 
 
 async def main(once):

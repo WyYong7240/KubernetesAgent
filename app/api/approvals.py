@@ -77,7 +77,9 @@ async def approvals(order_id: UUID, request: Request, page: int = Query(1, ge=1)
                         candidates.append({"validation_id":str(validation.id),"plan_version":validation.binding["plan_version"],
                             "plan_hash":validation.binding["plan_hash"],"sandbox_report_id":str(sandbox.id),"dry_run_report_id":str(dry.id),
                             "binding":validation.binding,"expires_at":utc(validation.expires_at),
-                            "allow_compensation":load_policy().allow_restore_replicas and validation.binding["operation_binding"]["operation_id"] == "deployment.scale_up"})
+                            "allow_compensation": (load_policy().allow_restore_replicas and validation.binding["operation_binding"]["operation_id"] == "deployment.scale_up")
+                                or (load_policy().allow_restore_resources and validation.binding["operation_binding"]["operation_id"] == "deployment.resources"),
+                            "compensation_kind": "restore_pre_execution_resources" if validation.binding["operation_binding"]["operation_id"] == "deployment.resources" else "restore_pre_execution_replicas"})
                 except (ValueError,WorkOrderStateError,KeyError):
                     pass
             return {"items":items, "control_revision":order.control_revision, "work_order_status":order.status,

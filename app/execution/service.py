@@ -61,6 +61,8 @@ async def start(session, order, approval, state, payload, actor, *, settings=Non
     if (result["effective_state"] != "APPROVED" or not result["binding_valid"]
         or payload.control_revision != order.control_revision or payload.approval_binding_hash != approval.binding_hash):
         raise WorkOrderStateError("execution_authorization_changed")
+    from app.rollouts.service import gate
+    rollout_member = await gate(session, order, approval)
     b = approval.binding["validation_binding"]
     request = deepcopy(b["dry_run_request"])
     request["query"] = {"fieldValidation":"Strict"}
@@ -73,6 +75,8 @@ async def start(session, order, approval, state, payload, actor, *, settings=Non
         status="QUEUED", active=True, generation=0, sequence=0)
     session.add(run)
     await session.flush()  # Persist parent before append-only events (also enforces target mutex).
+    if rollout_member:
+        rollout_member.execution_id = run.id
     transition(session, order, WorkOrderStatus.EXECUTING, "execution_queued")
     await record(session, order, run, "QUEUED", actor=actor, actor_id=actor["id"], reason=payload.reason)
     return run

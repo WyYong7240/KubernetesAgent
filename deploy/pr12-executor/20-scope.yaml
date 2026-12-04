@@ -1,0 +1,38 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: pr10-executor-scope
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+    - apiGroups:
+      - '*'
+      apiVersions:
+      - '*'
+      operations:
+      - '*'
+      resources:
+      - '*/*'
+      scope: '*'
+  matchConditions:
+  - name: exact-validator-identity
+    expression: request.userInfo.username == 'system:serviceaccount:k8sagentsystem:pr10-executor'
+  validations:
+  - expression: request.operation == 'UPDATE' && has(request.resource.group) && request.resource.group
+      == 'apps' && request.resource.version == 'v1' && request.resource.resource ==
+      'deployments' && (!has(request.subResource) || request.subResource == '') &&
+      has(request.namespace) && request.namespace == 'k8sagentsystem' && has(request.name)
+      && request.name in ['pr8-test-web', 'pr10-test-web']
+    message: 'PR12_SCOPE: only the two approved disposable Deployments may be changed'
+    reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: pr10-executor-scope
+spec:
+  policyName: pr10-executor-scope
+  validationActions:
+  - Deny

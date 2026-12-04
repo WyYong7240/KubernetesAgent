@@ -24,6 +24,20 @@ class Rule(BaseModel):
     max_increment: int = Field(default=5, ge=1, le=5)
 
 
+class ResourceRule(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    enabled: bool = False
+    max_requests_cpu: int = Field(default=250, ge=10, le=250)
+    max_requests_memory: int = Field(default=128, ge=16, le=128)
+    max_limits_cpu: int = Field(default=500, ge=10, le=500)
+    max_limits_memory: int = Field(default=256, ge=16, le=256)
+
+
+class RevisionRule(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    enabled: bool = False
+
+
 class OperationPolicy(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
     schema_version: Literal[1] = 1
@@ -32,6 +46,8 @@ class OperationPolicy(BaseModel):
     namespaces: tuple[str, ...]
     scale_up: Rule = Field(default_factory=Rule)
     restart: Rule = Field(default_factory=Rule)
+    resources: ResourceRule = Field(default_factory=ResourceRule)
+    rollback: RevisionRule = Field(default_factory=RevisionRule)
     execution_enabled: Literal[False] = False
 
     @field_validator("cluster_ids", "namespaces", mode="before")
@@ -68,7 +84,8 @@ class OperationPolicy(BaseModel):
         return digest(self.model_dump(mode="json"))
 
     def rule(self, operation_id):
-        rules = {"deployment.scale_up": self.scale_up, "deployment.restart": self.restart}
+        rules = {"deployment.scale_up": self.scale_up, "deployment.restart": self.restart,
+                 "deployment.resources": self.resources, "deployment.rollback": self.rollback}
         if operation_id not in REGISTRY or operation_id not in rules:
             raise ValueError("Unknown operation")
         return rules[operation_id]

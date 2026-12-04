@@ -14,6 +14,7 @@ from app.db.base import Base
 from app.approvals.models import ApprovalRequest, ApprovalEvent, ApprovalState  # register metadata
 from app.execution.models import ExecutionRun, ExecutionEvent  # register metadata
 from app.verification.models import VerificationRun  # register metadata
+from app.rollouts.models import Rollout, RolloutMember  # register metadata
 from app.models.enums import (
     AgentMessageRole,
     AgentSessionType,

@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "policy_version": "pr12-approval-v1",
+  "require_distinct_approver": true,
+  "allow_restore_replicas": false,
+  "allow_restore_resources": false
+}

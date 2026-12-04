@@ -7,6 +7,7 @@ from app.validation.service import utc
 from app.models.enums import WorkOrderStatus
 from app.work_orders.service import WorkOrderService
 from app.operations.registry import digest
+from app.operations.templates import apply_request, patch_api
 from server.pr8_validator.kube import Rejected
 from server.pr8_validator.validation import reviewed_request, collect, check_facts, verify_guards, merge_patch
 
@@ -16,15 +17,7 @@ def response_evidence(before, response, expected):
     if (meta.get("uid") != before["metadata"]["uid"] or not meta.get("resourceVersion")
         or meta["resourceVersion"] == before["metadata"]["resourceVersion"]):
         raise ValueError("response_identity_invalid")
-    patch = expected["body"]["spec"]
-    if "replicas" in patch:
-        applied = response["spec"]["replicas"] == patch["replicas"]
-    else:
-        key = "kubectl.kubernetes.io/restartedAt"
-        applied = response["spec"]["template"]["metadata"]["annotations"][key] == patch["template"]["metadata"]["annotations"][key]
-    if not applied:
-        raise ValueError("response_patch_not_applied")
-    if digest(response["spec"]) != digest(merge_patch(before,expected["body"])["spec"]):
+    if digest(response["spec"]) != digest(apply_request(before,expected)["spec"]):
         raise ValueError("unexpected_response_spec")
     # Retain target-only snapshots; credentials and unrelated API response bodies never enter evidence.
     snapshot = lambda obj: {"uid":obj["metadata"]["uid"],"resource_version":obj["metadata"]["resourceVersion"],
@@ -129,8 +122,7 @@ class ControlledExecutor:
                 await finish(session, order, run, "REJECTED", error="write_gate_closed")
                 return "REJECTED"
             try:
-                response = await asyncio.to_thread(self.api.request, "PATCH", expected["path"],
-                    deadline=time.monotonic()+8, query={"fieldValidation":"Strict"}, body=expected["body"])
+                response = await asyncio.to_thread(patch_api, self.api, expected, deadline=time.monotonic()+8)
                 evidence = response_evidence(facts["target"], response, expected)
                 if health:
                     evidence["health"] = health

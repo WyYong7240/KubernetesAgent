@@ -63,6 +63,10 @@ def create_app(settings: Settings | None = None, *, security: SecuritySettings |
     app.include_router(interaction_router)
     from app.api.operations import router as operations_router
     app.include_router(operations_router)
+    from app.api.rollouts import router as rollouts_router
+    from app.api.resource_advice import router as resource_advice_router
+    app.include_router(rollouts_router)
+    app.include_router(resource_advice_router)
     app.add_middleware(SecurityMiddleware, config=security)
     if runtime_settings.cors_origins:
         app.add_middleware(

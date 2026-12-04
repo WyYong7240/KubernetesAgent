@@ -719,6 +719,31 @@ class ContextCollector:
             "points": points,
             "status": "error" if attempt.error_code else ("empty" if not points else "ok"),
         }
+        await self._collect_resource_history(client, scope, recorder, errors, payload, deadline, window_end)
+
+    async def _collect_resource_history(self, client, scope, recorder, errors, payload, deadline, end):
+        pods = [p["name"] for p in payload["pods"]["items"] if p.get("target_match") is True]
+        if not pods or len(pods) > 20 or any(not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", p) for p in pods):
+            return
+        # Bounded per-container history for identified target Pods, never namespace aggregates.
+        start = end - timedelta(seconds=min(3600, self.settings.metric_window_seconds))
+        step = max(60, self.settings.metric_step_seconds)
+        selector = f'namespace="{scope.namespace}",pod=~{json.dumps("|".join(re.escape(p) for p in pods))},container!="",container!="POD"'
+        history = {"start": start.isoformat(), "end": end.isoformat(), "step_seconds": step}
+        for name, expression in (
+            ("cpu", f"rate(container_cpu_usage_seconds_total{{{selector}}}[5m])"),
+            ("memory", f"container_memory_working_set_bytes{{{selector}}}"),
+        ):
+            query = f"sum by (pod, container) ({expression})"
+            attempt = await self._attempt("prometheus", "resource_history_" + name,
+                lambda query=query: client.query_range(query, start=start, end=end, step_seconds=step), deadline=deadline)
+            series = attempt.value or []
+            self._record_error(recorder, errors, source="prometheus", operation="resource_history_" + name,
+                attempt=attempt, status=self._status_for(attempt, empty=not series))
+            history[name] = {"query": query, "status": "error" if attempt.error_code else ("ok" if series else "empty"),
+                "series": [{"metric": {k: v for k, v in s.get("metric", {}).items() if k in {"pod", "container"}},
+                    "values": s.get("values", [])[-121:]} for s in series[:100]] if not attempt.error_code else []}
+        payload["metrics"]["resource_history"] = history
 
     @staticmethod
     def _compact_series(series: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -779,7 +804,8 @@ class ContextCollector:
                 "node_name": spec.get("nodeName"),
                 "service_account": spec.get("serviceAccountName"),
                 "containers": [
-                    {"name": item.get("name"), "image": item.get("image")}
+                    {"name": item.get("name"), "image": item.get("image"),
+                     "resources": self._resource_configuration(item)}
                     for item in spec.get("containers") or []
                     if isinstance(item, dict)
                 ],
@@ -806,11 +832,14 @@ class ContextCollector:
                 "strategy": spec.get("strategy"),
                 "paused": spec.get("paused", False),
                 "containers": [
-                    {"name": item.get("name"), "image": item.get("image")}
+                    {"name": item.get("name"), "image": item.get("image"),
+                     "resources": self._resource_configuration(item)}
                     for item in ((spec.get("template") or {}).get("spec") or {}).get("containers") or []
                     if isinstance(item, dict)
                 ],
             }
+            from app.operations.templates import image_independent_hash
+            summary["image_independent_hash"] = image_independent_hash(spec.get("template") or {})
             summary["status"] = {
                 key: status.get(key)
                 for key in (
@@ -855,6 +884,19 @@ class ContextCollector:
             )
         return items
 
+    @staticmethod
+    def _resource_configuration(container):
+        resources = container.get("resources", {})
+        if not isinstance(resources, dict):
+            return None
+        result = {}
+        for group in ("requests", "limits"):
+            values = resources.get(group, {})
+            if not isinstance(values, dict):
+                return None
+            result[group] = {key: str(value)[:64] for key, value in values.items() if key in {"cpu", "memory"}}
+        return result
+
     def _fit_payload(self, payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         limit = self.settings.max_payload_bytes
         if _serialized_size(payload) <= limit:
@@ -879,4 +921,7 @@ class ContextCollector:
         for query in payload.get("metrics", {}).get("queries", []):
             query["series"] = (query.get("series") or [])[:20]
         payload.get("metrics", {}).pop("range", None)
+        if _serialized_size(payload) > limit:
+            payload.get("metrics", {}).pop("resource_history", None)
+            payload["missing"].append("resource_history_omitted")
         return payload, truncated

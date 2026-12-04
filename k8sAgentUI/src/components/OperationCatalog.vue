@@ -32,7 +32,7 @@ onMounted(load);
 </script>
 <template>
   <main class="operation-catalog">
-    <header><div><h1>修复动作</h1><p>查看已注册能力，准备部署策略。当前实际执行关闭。</p></div><button @click="load" :disabled="busy">重新加载</button></header>
+    <header><div><h1>修复动作</h1><p>查看已注册能力，准备部署策略。{{data?.execution_enabled ? '受控执行已配置，仍需逐项校验和人工审批。' : '当前实际执行关闭。'}}</p></div><button @click="load" :disabled="busy">重新加载</button></header>
     <p v-if="error" role="alert">{{error}}</p>
     <template v-if="data">
       <p>策略 {{data.policy_version}} · 注册表 {{data.registry_version}}</p>
@@ -42,9 +42,11 @@ onMounted(load);
           <h2>{{op.title}} <small>{{op.version}}</small></h2>
           <code>{{op.operation_id}}</code>
           <p>{{op.enabled ? '策略已启用' : '策略已禁用'}} · 最低风险 {{op.risk_floor}} · {{op.validation_available_in_scope ? '存在允许的验证范围' : '当前无可验证范围'}}</p>
-          <p>恢复方式：{{op.recovery === 'conditional_compensation' ? '有条件补偿，需后续授权与实时检查' : '失败升级人工，不支持通用撤销'}}</p>
+          <p>恢复方式：{{['conditional_compensation','conditional_resource_compensation'].includes(op.recovery) ? '有条件补偿，需明确授权与实时检查' : '失败升级人工，不支持通用撤销'}}</p>
           <p>最低健康观察窗口：{{op.min_verification_window_seconds}} 秒</p>
           <p v-if="op.subcommand === 'scale'">副本上限 {{op.limits.max_replicas}}，单次增加上限 {{op.limits.max_increment}}</p>
+          <p v-if="op.subcommand === 'resources'">单容器 requests 上限 {{op.limits.max_requests_cpu}}m / {{op.limits.max_requests_memory}}Mi，limits 上限 {{op.limits.max_limits_cpu}}m / {{op.limits.max_limits_memory}}Mi；需完整快照与有界补偿。</p>
+          <p v-if="op.subcommand === 'rollback'">只接受本系统持续健康验证通过、同一目标 UID、其他模板兼容的固定 digest 镜像。回退失败升级人工。</p>
           <details><summary>允许差异与所需事实</summary><pre>{{JSON.stringify({allowed_paths:op.allowed_paths, required_facts:op.required_facts}, null, 2)}}</pre></details>
         </article>
       </div>
@@ -59,6 +61,12 @@ onMounted(load);
           <label>最大副本数<input type="number" min="1" max="50" v-model.number="draft.scale_up.max_replicas" /></label>
           <label>单次最大增加副本<input type="number" min="1" max="5" v-model.number="draft.scale_up.max_increment" /></label>
           <label class="toggle"><input type="checkbox" v-model="draft.restart.enabled" />启用 Deployment 重启验证</label>
+          <label class="toggle"><input type="checkbox" v-model="draft.resources.enabled" />启用容器 CPU/内存调整验证</label>
+          <label>requests CPU 上限（m）<input type="number" min="10" max="250" v-model.number="draft.resources.max_requests_cpu" /></label>
+          <label>requests 内存上限（Mi）<input type="number" min="16" max="128" v-model.number="draft.resources.max_requests_memory" /></label>
+          <label>limits CPU 上限（m）<input type="number" min="10" max="500" v-model.number="draft.resources.max_limits_cpu" /></label>
+          <label>limits 内存上限（Mi）<input type="number" min="16" max="256" v-model.number="draft.resources.max_limits_memory" /></label>
+          <label class="toggle"><input type="checkbox" v-model="draft.rollback.enabled" />启用已验证 Revision 镜像回退验证</label>
         </fieldset>
         <div class="actions"><button @click="validate" :disabled="busy">校验草稿</button><button @click="exportDraft" :disabled="busy || !unchanged">导出已校验 JSON</button></div>
         <p v-if="unchanged" role="status">格式校验通过，未应用。与当前部署限制相交后的验证范围：{{preview.validation_scope.cluster || '无集群'}} / {{preview.validation_scope.namespaces.join(', ') || '无 namespace'}}。</p>

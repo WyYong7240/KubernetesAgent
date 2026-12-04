@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "policy_version": "pr12-isolated-v1",
+  "cluster_ids": [
+    "replace-with-context-cluster-id"
+  ],
+  "namespaces": [
+    "k8sagentsystem"
+  ],
+  "scale_up": {
+    "enabled": true,
+    "max_replicas": 10,
+    "max_increment": 5
+  },
+  "restart": {
+    "enabled": true,
+    "max_replicas": 50,
+    "max_increment": 5
+  },
+  "execution_enabled": false,
+  "resources": {
+    "enabled": false,
+    "max_requests_cpu": 250,
+    "max_requests_memory": 128,
+    "max_limits_cpu": 500,
+    "max_limits_memory": 256
+  },
+  "rollback": {
+    "enabled": false
+  }
+}

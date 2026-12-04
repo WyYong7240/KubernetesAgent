@@ -26,7 +26,7 @@ class Submit(Action):
     sandbox_report_id: UUID
     dry_run_report_id: UUID
     expires_at: datetime | None = None
-    compensation: Literal["none", "restore_pre_execution_replicas"] = "none"
+    compensation: Literal["none", "restore_pre_execution_replicas", "restore_pre_execution_resources"] = "none"
 
     @field_validator("expires_at")
     @classmethod

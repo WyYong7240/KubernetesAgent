@@ -17,7 +17,7 @@ class CommandSpec(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     tool: Literal["kubectl"] = "kubectl"
-    subcommand: Literal["get", "describe", "logs", "top", "rollout", "scale", "restart"]
+    subcommand: Literal["get", "describe", "logs", "top", "rollout", "scale", "restart", "resources", "rollback"]
     namespace: str = Field(min_length=1, max_length=63)
     resource_kind: Literal["Pod", "Deployment", "ReplicaSet", "StatefulSet", "DaemonSet", "Job", "CronJob", "Service", "Endpoints", "Event"]
     resource_name: str | None = Field(default=None, max_length=253)
@@ -27,7 +27,7 @@ class CommandSpec(BaseModel):
     @classmethod
     def validate_argument_types(cls, arguments):
         for key, value in arguments.items():
-            if key in {"replicas", "tail"}:
+            if key in {"replicas", "tail", "revision"}:
                 if type(value) is not int:
                     raise ValueError("Numeric command arguments must be integers")
             elif not isinstance(value, str):
@@ -74,14 +74,14 @@ class CommandPlanDraft(BaseModel):
     expected_change: str | None = Field(default=None, max_length=500)
     risk_level: RiskLevel = "low"
     rollback: RollbackPlan | None = None
-    failure_action: Literal["restore_replicas", "escalate_manual"] | None = None
+    failure_action: Literal["restore_replicas", "restore_resources", "escalate_manual"] | None = None
     verification: list[VerificationCondition] = Field(default_factory=list, max_length=10)
     evidence_refs: list[str] = Field(default_factory=list, max_length=20)
     rationale: str = Field(default="", max_length=2000)
 
 
 QUERY_SUBCOMMANDS = frozenset({"get", "describe", "logs", "top"})
-CHANGE_SUBCOMMANDS = frozenset({"scale", "restart"})
+CHANGE_SUBCOMMANDS = frozenset({"scale", "restart", "resources", "rollback"})
 PLAN_SCHEMA_VERSION = "1.0"
 
 

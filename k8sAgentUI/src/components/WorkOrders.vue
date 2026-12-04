@@ -4,6 +4,7 @@ import WorkflowControls from "./WorkflowControls.vue";
 import ValidationPanel from "./ValidationPanel.vue";
 import ApprovalPanel from "./ApprovalPanel.vue";
 import ExecutionPanel from "./ExecutionPanel.vue";
+import RolloutPanel from "./RolloutPanel.vue";
 import WorkflowSettings from "./WorkflowSettings.vue";
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
 import AppIcon from "./AppIcon.vue";
@@ -883,6 +884,7 @@ onUnmounted(() => {
             </template>
             <template v-else-if="tab === 'analysis'">
               <ExecutionPanel :order="detail" @changed="refresh(true)" />
+              <RolloutPanel :order-id="detail.id" @changed="refresh(true)" />
               <div v-if="!diagnosis" class="tab-description">
                 <h3>分析结果</h3>
                 <p v-if="!handover">

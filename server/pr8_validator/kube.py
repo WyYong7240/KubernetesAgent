@@ -62,10 +62,13 @@ class KubeClient:
         self.ca_file, self.token_file = ca_file, token_file
         self.execution = execution
 
-    def request(self, method, path, *, deadline, query=None, body=None, missing=False):
+    def request(self, method, path, *, deadline, query=None, body=None, missing=False,
+                content_type="application/merge-patch+json"):
         # No proxy environment, redirects, kubeconfig, shell, retries or caller URLs.
         if method not in {"GET", "PATCH"} or not path.startswith("/") or "?" in path or "#" in path:
             raise ValueError("fixed_api_request_required")
+        if content_type not in {"application/merge-patch+json", "application/strategic-merge-patch+json"}:
+            raise ValueError("fixed_patch_type_required")
         required = {"fieldValidation": "Strict"} if self.execution else {"dryRun": "All", "fieldValidation": "Strict"}
         if method == "PATCH" and query != required and not (self.execution and query == {"dryRun":"All","fieldValidation":"Strict"}):
             raise ValueError("server_dry_run_required")
@@ -84,7 +87,7 @@ class KubeClient:
             headers = {"Authorization": "Bearer " + token, "Accept": "application/json",
                        "Connection": "close"}
             if data is not None:
-                headers["Content-Type"] = "application/merge-patch+json"
+                headers["Content-Type"] = content_type
             connection.request(method, target, body=data, headers=headers)
             response = connection.getresponse()
             raw = bytearray()

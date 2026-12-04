@@ -244,6 +244,15 @@ async def test_context_hash_is_stable_for_identical_evidence():
     a = collector(FakeMcp(responses()), FakePrometheus())
     b = collector(FakeMcp(responses()), FakePrometheus())
     a._now = b._now = lambda: frozen
+    # Duration is part of the exact evidence hash. Identical-evidence fixtures
+    # must also fix measured transport timings, rather than relying on sub-ms calls.
+    for instance in (a, b):
+        original = instance._attempt
+        async def deterministic_attempt(*args, _original=original, **kwargs):
+            attempt = await _original(*args, **kwargs)
+            attempt.duration_ms = 0
+            return attempt
+        instance._attempt = deterministic_attempt
     first = await a.collect(claim())
     second = await b.collect(claim())
     assert first.context_hash == second.context_hash

@@ -159,7 +159,7 @@ async def test_catalog_and_admin_preview_do_not_apply_policy(monkeypatch):
             response = await client.get("/api/v1/operations")
             assert response.status_code == 200
             catalog = response.json()
-            assert len(catalog["items"]) == 2 and catalog["execution_enabled"] is False
+            assert len(catalog["items"]) == 4 and catalog["execution_enabled"] is False
             assert bool(catalog["policy_draft"]) == ("admin" in roles)
             before = load_policy().policy_digest
             preview = await client.post("/api/v1/operation-policy/preview", json={"policy_text": json.dumps(policy().model_dump(mode="json"))})

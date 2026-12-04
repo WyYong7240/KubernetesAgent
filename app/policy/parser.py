@@ -69,6 +69,9 @@ FLAG_NAMES = {
     "-c": "container",
     "--container": "container",
     "--replicas": "replicas",
+    "--requests": "requests",
+    "--limits": "limits",
+    "--to-revision": "revision",
 }
 
 
@@ -163,6 +166,12 @@ def _parse_flags(tokens: list[str]) -> tuple[dict[str, Any], list[str]]:
             if not 1 <= replicas <= MAX_REPLICAS:
                 raise CommandParseError("replicas_out_of_range")
             flags["replicas"] = replicas
+        elif name == "revision":
+            if not re.fullmatch(r"[1-9][0-9]{0,9}", raw) or int(raw) > 2**31 - 1:
+                raise CommandParseError("invalid_revision")
+            flags[name] = int(raw)
+        elif name in {"requests", "limits"}:
+            flags[name] = raw
         index += 2
     return flags, positionals
 
@@ -269,12 +278,14 @@ def parse_command(command: str) -> CommandSpec:
         return CommandSpec(subcommand="top", namespace=namespace, resource_kind=kind, resource_name=name)
 
     if subcommand == "rollout":
-        _allow_only(flags, frozenset({"namespace"}))
+        _allow_only(flags, frozenset({"namespace", "revision"}))
         if not rest:
             raise CommandParseError("missing_rollout_action")
         action, *target = rest
-        if action not in {"status", "history", "restart"}:
+        if action not in {"status", "history", "restart", "undo"}:
             raise CommandParseError("unsupported_rollout_action")
+        if action != "undo" and "revision" in flags:
+            raise CommandParseError("unsupported_flag")
         if not target:
             raise CommandParseError("missing_resource")
         kind, name = _split_resource_ref(target[0])
@@ -290,6 +301,11 @@ def parse_command(command: str) -> CommandSpec:
                 arguments={"action": action},
             )
         _require_kind(kind, CHANGE_KINDS)
+        if action == "undo":
+            if "revision" not in flags:
+                raise CommandParseError("explicit_revision_required")
+            return CommandSpec(subcommand="rollback", namespace=namespace, resource_kind=kind,
+                resource_name=name, arguments={"revision": flags["revision"]})
         return CommandSpec(
             subcommand="restart",
             namespace=namespace,
@@ -297,6 +313,29 @@ def parse_command(command: str) -> CommandSpec:
             resource_name=name,
             arguments={"action": "restart"},
         )
+
+    if subcommand == "set":
+        _allow_only(flags, frozenset({"namespace", "container", "requests", "limits"}))
+        if len(rest) != 2 or rest[0] != "resources" or not all(k in flags for k in ("container", "requests", "limits")):
+            raise CommandParseError("fixed_resource_arguments_required")
+        kind, name = _split_resource_ref(rest[1])
+        _require_kind(kind, CHANGE_KINDS)
+        arguments = {"container": flags["container"]}
+        for section in ("requests", "limits"):
+            pairs = flags[section].split(",")
+            if len(pairs) != 2 or any(p.count("=") != 1 for p in pairs):
+                raise CommandParseError("fixed_resource_arguments_required")
+            fields = dict(p.split("=", 1) for p in pairs)
+            if set(fields) != {"cpu", "memory"}:
+                raise CommandParseError("fixed_resource_arguments_required")
+            arguments.update({f"{section}_{key}": value for key, value in fields.items()})
+        from app.operations.templates import resources
+        try:
+            resources(arguments)
+        except ValueError:
+            raise CommandParseError("resource_bounds_or_quantity_invalid") from None
+        return CommandSpec(subcommand="resources", namespace=namespace, resource_kind=kind,
+            resource_name=name, arguments=arguments)
 
     if subcommand == "scale":
         _allow_only(flags, frozenset({"namespace", "replicas"}))

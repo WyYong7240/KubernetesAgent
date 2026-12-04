@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from copy import deepcopy
 from typing import Any, Callable
 from uuid import UUID, uuid4
 
@@ -30,11 +31,12 @@ class ReadyContext:
     authorized_scope: FaultScope
     analysis_generation: int
     target_status: WorkOrderStatus = WorkOrderStatus.CONTEXT_READY
+    _persisted: dict = field(default_factory=dict, init=False, repr=False, compare=False)
 
     @property
     def audit_details(self) -> dict[str, Any]:
         return {
-            "context_hash": self.outcome.context_hash,
+            "context_hash": self._persisted.get("context_hash", self.outcome.context_hash),
             "completeness": self.outcome.completeness.value,
             "evidence_count": len(self.outcome.evidence),
             "error_codes": [error["code"] for error in self.outcome.errors][:10],
@@ -53,7 +55,19 @@ class ReadyContext:
             )
         )
         if existing is not None:
+            self._persisted["context_hash"] = existing.context_hash
             return
+
+        payload = deepcopy(self.outcome.payload)
+        target = payload.get("target") or {}
+        if target.get("kind") == "Deployment" and target.get("uid"):
+            from app.operations.revisions import verified_revisions
+            revisions = await verified_revisions(session, cluster=self.outcome.scope.cluster,
+                namespace=self.outcome.scope.namespace, name=self.outcome.scope.name, uid=target["uid"])
+            if revisions:
+                target["verified_revisions"] = revisions
+        from app.context.collector import _canonical_hash
+        context_hash = _canonical_hash({**payload, "evidence": self.outcome.evidence})
 
         # The PR2 gateway contract requires analysis_generation >= 1; column value 0
         # only means "no analysis round has been prepared yet".
@@ -80,14 +94,15 @@ class ReadyContext:
             workload_name=self.outcome.scope.name,
             workload_uid=self.outcome.payload.get("target", {}).get("uid"),
             workload_resource_version=self.outcome.payload.get("target", {}).get("resource_version"),
-            context_hash=self.outcome.context_hash,
-            payload=self.outcome.payload,
+            context_hash=context_hash,
+            payload=payload,
             evidence=self.outcome.evidence,
             errors=self.outcome.errors,
             collected_at=self.outcome.collected_at,
         )
         session.add(context)
         await session.flush()
+        self._persisted["context_hash"] = context_hash
 
         pending = await session.scalar(
             select(AgentAnalysisRequest).where(
@@ -96,14 +111,14 @@ class ReadyContext:
             )
         )
         if pending is None and order.automation_mode.value != "manual_only" and order.control_mode == "automatic":
-            snapshot = {**self.outcome.payload, "evidence": self.outcome.evidence}
+            snapshot = {**payload, "evidence": self.outcome.evidence}
             request = AnalysisRequest(
                 work_order_id=order.id,
                 run_id=self.run_id,
                 attempt_count=order.attempt_count,
                 analysis_generation=generation,
                 context_version=context.version,
-                context_hash=self.outcome.context_hash,
+                context_hash=context_hash,
                 authorized_scope=self.authorized_scope,
                 context_snapshot=snapshot,
             )

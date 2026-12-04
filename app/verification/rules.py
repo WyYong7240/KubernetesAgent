@@ -17,7 +17,7 @@ class Contract(BaseModel):
 
 
 class HealthPolicy(Contract):
-    operation: Literal["deployment.scale_up", "deployment.restart"]
+    operation: Literal["deployment.scale_up", "deployment.restart", "deployment.resources", "deployment.rollback"]
     target_uid: str = Field(min_length=1)
     target_generation: int = Field(ge=1)
     target_replicas: int = Field(ge=1)
@@ -59,6 +59,9 @@ class Observation(Contract):
     metrics_started_at: datetime | None = None
     metrics_ended_at: datetime | None = None
     alert_firing: bool | None = None
+    revision: int | None = Field(default=None, ge=1)
+    images: dict[str, str] = Field(default_factory=dict)
+    image_independent_hash: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
 
     @model_validator(mode="after")
     def aware_times(self):
@@ -109,7 +112,7 @@ def evaluate(policy: HealthPolicy, samples: list[Observation], *, started_at: da
     for s in rows:
         if (s.observed_generation < policy.target_generation or s.replicas != policy.target_replicas
             or min(s.ready_replicas, s.available_replicas) < policy.target_replicas
-            or (policy.operation == "deployment.restart" and (
+            or (policy.operation != "deployment.scale_up" and (
                 s.updated_replicas != policy.target_replicas or s.total_replicas != policy.target_replicas))):
             return result("unhealthy", "rollout_incomplete")
         for condition in policy.resource_conditions:

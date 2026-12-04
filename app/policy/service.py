@@ -49,6 +49,9 @@ def target_facts(snapshot: dict[str, Any]) -> TargetFacts:
         pdb_disruptions_allowed=pdb if type(pdb) is int and pdb >= 0 else None, collected_at=timestamp,
         deployment_strategy=((target.get("spec") or {}).get("strategy") or {}).get("type"),
         paused=(target.get("spec") or {}).get("paused"),
+        containers=tuple((target.get("spec") or {}).get("containers") or ()),
+        verified_revisions=tuple(target.get("verified_revisions") or ()),
+        image_independent_hash=target.get("image_independent_hash"),
         evidence_ids=frozenset(i["id"] for i in snapshot.get("evidence", [])
                                if isinstance(i, dict) and i.get("id") and i.get("status") in {"ok", "empty"}),
     )
@@ -132,16 +135,18 @@ async def import_plans(session, order: WorkOrder, request: AgentAnalysisRequest,
                 pass
         digest = plan_content_hash(canonical_candidate, normalized, risk, binding, POLICY_VERSION,
             scope.capabilities.version if scope else None, operation)
+        from app.operations.templates import expected_diff
+        try:
+            reviewed_diff = expected_diff(draft.command_spec, snapshot.get("target") or {}) if draft and normalized else {}
+        except (ValueError, KeyError, TypeError):
+            reviewed_diff = {}
         payload = redact_context_value({"candidate": candidate, "normalized": normalized, "binding": binding,
                    "risk_level": risk, "reasons": list(dict.fromkeys(reasons)), "policy_version": POLICY_VERSION,
                    "operation_binding": operation,
                    "capability_version": scope.capabilities.version if scope else None,
                    "route": scope.capabilities.route(draft.command_spec) if accepted and scope else "UNAVAILABLE",
                    "execution_enabled": False, "validated_at": now.isoformat(),
-                   "expected_diff": ({"spec.replicas": {"before": facts.replicas, "after": normalized["arguments"].get("replicas")}}
-                                     if normalized and normalized["subcommand"] == "scale" else
-                                     {"spec.template.metadata.annotations.kubectl.kubernetes.io/restartedAt": "planned rolling restart"}
-                                     if normalized and normalized["subcommand"] == "restart" else {}),
+                   "expected_diff": reviewed_diff,
                    "snapshot": {"target": snapshot.get("target"), "policy_facts": snapshot.get("policy_facts")}})
         plan = CommandPlan(work_order_id=order.id, version=version, run_id=request.run_id,
                            candidate_index=index, analysis_generation=request.analysis_generation,

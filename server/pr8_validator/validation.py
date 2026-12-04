@@ -8,6 +8,7 @@ import re
 from app.operations.policy import STATIC_POLICY_VERSION, operation_binding
 from app.operations.registry import build_dry_run, digest, resolve
 from app.policy.schemas import CommandSpec
+from app.operations.templates import expected_diff as operation_diff, template_guards, image_independent_hash, apply_request, patch_api
 from server.pr8_validator.kube import Rejected
 
 RESTART_KEY = "kubectl.kubernetes.io/restartedAt"
@@ -83,11 +84,7 @@ def reviewed_request(binding, config, policy, *, now=None):
         # Canonical JSON distinguishes bool/int, missing fields and null; Python == does not.
         if digest(expected) != digest(supplied):
             raise Rejected("reviewed_patch_mismatch")
-        expected_diff = ({"spec.replicas": {"before": snapshot["target"]["spec"]["replicas"],
-                                            "after": spec.arguments["replicas"]}}
-                         if op.subcommand == "scale" else
-                         {"spec.template.metadata.annotations.kubectl.kubernetes.io/restartedAt":
-                          "planned rolling restart"})
+        expected_diff = operation_diff(spec, snapshot["target"])
         if digest(binding.get("expected_diff")) != digest(expected_diff):
             raise Rejected("expected_diff_mismatch")
         return spec, expected
@@ -175,13 +172,26 @@ def check_facts(facts, spec, binding, policy):
             raise Rejected("hpa_managed")
         if not replicas < desired <= min(50, rule.max_replicas, replicas + rule.max_increment):
             raise Rejected("scale_bounds")
-    else:
+    elif spec.subcommand == "restart":
         if replicas < 2:
             raise Rejected("restart_requires_multiple_replicas")
         old = body["template"].get("metadata", {}).get("annotations", {}).get(RESTART_KEY)
         new = binding["dry_run_request"]["body"]["spec"]["template"]["metadata"]["annotations"][RESTART_KEY]
         if old == new:
             raise Rejected("restart_noop")
+    elif spec.subcommand in {"resources", "rollback"}:
+        if replicas < 2:
+            raise Rejected("template_change_requires_multiple_replicas")
+        if spec.subcommand == "resources" and hpa:
+            raise Rejected("hpa_managed")
+        trusted = {**expected_meta, "spec": {"containers": body["template"]["spec"]["containers"]},
+                   "image_independent_hash": image_independent_hash(body["template"])}
+        try:
+            template_guards(spec, trusted, policy.rule(resolve(spec).operation_id))
+        except (ValueError, KeyError, TypeError):
+            raise Rejected("template_action_precheck_failed") from None
+    else:
+        raise Rejected("unsupported_change")
     allowances = []
     labels = body["template"].get("metadata", {}).get("labels", {})
     for item in facts["pdb"]:
@@ -192,11 +202,17 @@ def check_facts(facts, spec, binding, policy):
                     or type(value) is not int or value < 0 or metadata.get("deletionTimestamp")):
                 raise Rejected("pdb_facts_unknown", unavailable=True)
             allowances.append(value)
-    if spec.subcommand == "restart" and allowances and min(allowances) <= 0:
+    if spec.subcommand in {"restart", "resources", "rollback"} and allowances and min(allowances) <= 0:
         raise Rejected("pdb_blocks_restart")
-    # Deployment dry-run does NOT create Pods. Do not infer Pod quota/LimitRange
-    # admission from Deployment acceptance. Nonempty constraints fail closed in v1.
-    if facts["quota"] or facts["limitrange"]:
+    # Deployment dry-run does NOT create Pods. New template actions also need
+    # conservative accounting; unsupported constraints still fail closed.
+    if spec.subcommand in {"resources", "rollback"}:
+        from app.operations.constraints import check_constraints
+        try:
+            check_constraints(facts, apply_request(target, binding["dry_run_request"]))
+        except (ValueError, KeyError, TypeError):
+            raise Rejected("quota_or_limitrange_rejected", unavailable=True) from None
+    elif facts["quota"] or facts["limitrange"]:
         raise Rejected("quota_or_limitrange_requires_review", unavailable=True)
 
 
@@ -223,9 +239,8 @@ def run_validation(api, binding, spec, expected, policy, guards, *, deadline):
     guard_before = verify_guards(api, guards, deadline)
     before = collect(api, spec, expected, deadline)
     check_facts(before, spec, binding, policy)
-    response = api.request("PATCH", expected["path"], deadline=deadline,
-                           query={"dryRun": "All", "fieldValidation": "Strict"}, body=expected["body"])
-    if digest(comparable(response)) != digest(comparable(merge_patch(before["target"], expected["body"]))):
+    response = patch_api(api, expected, deadline=deadline)
+    if digest(comparable(response)) != digest(comparable(apply_request(before["target"], expected))):
         raise Rejected("dry_run_response_diff")
     after = collect(api, spec, expected, deadline)
     if digest(before["target"]) != digest(after["target"]):
@@ -240,6 +255,7 @@ def run_validation(api, binding, spec, expected, policy, guards, *, deadline):
             "facts_hash": digest(before), "guard_hash": digest(guard_before),
             "observed_at": datetime.now(timezone.utc).isoformat(),
             "plan_hash": binding["plan_hash"], "context_hash": binding["context_hash"],
-            "quota_assessment": "no_resourcequota_or_limitrange",
+            "quota_assessment": ("conservative_pod_resources_and_surge" if before["quota"] or before["limitrange"]
+                                 else "no_resourcequota_or_limitrange"),
             "limitations": ["Deployment dry-run does not create Pods or prove scheduling/rollout health.",
                             "No capacity reservation, approval or repair execution."]}
