@@ -1,0 +1,24 @@
+[Unit]
+Description=PR8 credentialless sandbox runner (mTLS)
+After=containerd.service network.target
+Requires=containerd.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/pr8-sandbox
+ExecStart=/usr/bin/python3 -m server.pr8_sandbox.runner --config /etc/pr8-sandbox/runner.json
+StateDirectory=pr8-sandbox
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=90
+StandardOutput=journal
+StandardError=journal
+
+# Root/containerd socket access is powerful. Do not give the socket to callers or containers.
+# Do not add PrivateMounts/ProtectSystem without testing containerd/runc mount propagation.
+[Install]
+WantedBy=multi-user.target

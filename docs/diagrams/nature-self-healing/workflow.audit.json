@@ -1,0 +1,15 @@
+{
+  "svg": "D:\\CodeRepo\\Python\\KubernetesAgent\\docs\\diagrams\\nature-self-healing\\workflow.svg",
+  "verdict": "PASS",
+  "auditable": true,
+  "width_mm": 183.0,
+  "text_count": 36,
+  "minimum_found_pt": 6.484251968503938,
+  "maximum_found_pt": 10.80708661417323,
+  "thresholds": {
+    "min_pt": 5.0,
+    "max_pt": 12.0,
+    "max_width_mm": 183.0
+  },
+  "findings": []
+}

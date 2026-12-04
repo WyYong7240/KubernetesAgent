@@ -1,0 +1,101 @@
+# Render image/API-server IP with prepare.py before applying. Secret/config prerequisites in docs.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pr10-executor
+  namespace: k8sagentsystem
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: pr10-executor}
+  template:
+    metadata:
+      labels: {app: pr10-executor}
+    spec:
+      serviceAccountName: pr10-executor
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: executor
+          image: PR10_IMAGE_BY_DIGEST
+          args: [--config, /etc/pr10/config.json]
+          ports: [{name: mtls, containerPort: 9445}]
+          envFrom:
+            - secretRef: {name: pr10-control-config}
+          env:
+            - {name: EXECUTION_TEST_ENABLED, value: "true"}
+            - {name: EXECUTION_ALLOWED_NAMESPACES, value: k8sagentsystem}
+            - {name: EXECUTION_ALLOWED_TARGETS, value: pr10-test-web}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: "1", memory: 512Mi}
+          readinessProbe:
+            tcpSocket: {port: mtls}
+            periodSeconds: 10
+          volumeMounts:
+            - {name: config, mountPath: /etc/pr10, readOnly: true}
+            - {name: tls, mountPath: /var/run/pr10-tls, readOnly: true}
+            - {name: database, mountPath: /var/run/pr10-db, readOnly: true}
+            - {name: credentials, mountPath: /var/run/pr10-kubernetes, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: pr10-executor-config}
+        - name: tls
+          secret: {secretName: pr10-executor-tls, defaultMode: 0440}
+        - name: database
+          secret: {secretName: pr10-executor-db, defaultMode: 0440}
+        - name: credentials
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken: {path: token, expirationSeconds: 3600}
+              - configMap:
+                  name: kube-root-ca.crt
+                  items: [{key: ca.crt, path: ca.crt}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pr10-executor
+  namespace: k8sagentsystem
+spec:
+  selector: {app: pr10-executor}
+  ports: [{name: mtls, port: 9445, targetPort: mtls}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: pr10-executor-boundary
+  namespace: k8sagentsystem
+spec:
+  podSelector:
+    matchLabels: {app: pr10-executor}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - ipBlock: {cidr: 192.168.3.0/24}
+      ports: [{protocol: TCP, port: 9445}]
+  egress:
+    - to:
+        - ipBlock: {cidr: PR10_API_SERVER_CIDR}
+      ports: [{protocol: TCP, port: 6443}, {protocol: TCP, port: 443}]
+    - to:
+        - ipBlock: {cidr: PR10_DATABASE_CIDR}
+      ports: [{protocol: TCP, port: 5432}]
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]

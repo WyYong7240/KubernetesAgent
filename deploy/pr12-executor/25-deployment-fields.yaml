@@ -1,0 +1,162 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: pr10-executor-deployment-fields
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+    - apiGroups:
+      - apps
+      apiVersions:
+      - v1
+      operations:
+      - UPDATE
+      resources:
+      - deployments
+      scope: Namespaced
+  matchConditions:
+  - name: exact-validator-identity
+    expression: request.userInfo.username == 'system:serviceaccount:k8sagentsystem:pr10-executor'
+  variables:
+  - name: newAnnotations
+    expression: 'has(object.spec.template.metadata.annotations) ? object.spec.template.metadata.annotations : {}'
+  - name: oldAnnotations
+    expression: 'has(oldObject.spec.template.metadata.annotations) ? oldObject.spec.template.metadata.annotations
+      : {}'
+  - name: restartKey
+    expression: '''kubectl.kubernetes.io/restartedAt'''
+  - name: newPod
+    expression: dyn(object.spec.template.spec)
+  - name: oldPod
+    expression: dyn(oldObject.spec.template.spec)
+  - name: newContainers
+    expression: variables.newPod.containers
+  - name: oldContainers
+    expression: variables.oldPod.containers
+  - name: sameImages
+    expression: variables.newContainers.all(c, variables.oldContainers.exists(o, o.name == c.name && o.image ==
+      c.image))
+  - name: sameResources
+    expression: variables.newContainers.all(c, variables.oldContainers.exists(o, o.name == c.name && ('resources'
+      in c) == ('resources' in o) && (!('resources' in c) || c.resources == o.resources)))
+  - name: samePod
+    expression: object.spec.template.spec == oldObject.spec.template.spec
+  - name: changedResources
+    expression: variables.newContainers.filter(c, variables.oldContainers.exists(o, o.name == c.name && ('resources'
+      in c) && (!('resources' in o) || c.resources != o.resources)))
+  - name: resourceKeysSafe
+    expression: variables.changedResources.all(c, variables.oldContainers.exists(o, o.name == c.name && 'resources'
+      in o && c.resources.all(k, k in ['requests', 'limits'] || (k in o.resources && c.resources[k] == o.resources[k]))
+      && o.resources.all(k, k in ['requests', 'limits'] || (k in c.resources && c.resources[k] == o.resources[k]))
+      && ['requests', 'limits'].all(s, s in c.resources && s in o.resources && c.resources[s].all(k, k in ['cpu',
+      'memory'] || (k in o.resources[s] && c.resources[s][k] == o.resources[s][k])) && o.resources[s].all(k, k in
+      ['cpu', 'memory'] || (k in c.resources[s] && c.resources[s][k] == o.resources[s][k])))))
+  - name: resourceBounds
+    expression: variables.changedResources.all(c, 'requests' in c.resources && 'limits' in c.resources && 'cpu'
+      in c.resources.requests && 'memory' in c.resources.requests && 'cpu' in c.resources.limits && 'memory' in
+      c.resources.limits && string(c.resources.requests.cpu).matches('^([1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|250)m$')
+      && string(c.resources.limits.cpu).matches('^([1-9][0-9]|[1-4][0-9]{2}|500)m$') && string(c.resources.requests.memory).matches('^(1[6-9]|[2-9][0-9]|1[01][0-9]|12[0-8])Mi$')
+      && string(c.resources.limits.memory).matches('^(1[6-9]|[2-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-6])Mi$'))
+  validations:
+  - expression: namespaceObject != null && has(namespaceObject.metadata.labels) && 'ops-agent.io/enrolled' in namespaceObject.metadata.labels
+      && namespaceObject.metadata.labels['ops-agent.io/enrolled'] == 'true'
+    message: 'PR10_NOT_ENROLLED: namespace must remain enrolled'
+    reason: Forbidden
+  - expression: object != null && oldObject != null && object.metadata.uid == oldObject.metadata.uid && object.metadata.resourceVersion
+      == oldObject.metadata.resourceVersion && !has(oldObject.metadata.deletionTimestamp) && object.spec.strategy.type
+      == 'RollingUpdate' && (!has(object.spec.paused) || object.spec.paused == false)
+    message: 'PR10_TARGET_STATE: require the same live target and active RollingUpdate strategy'
+    reason: Forbidden
+  - expression: object.metadata.name == oldObject.metadata.name && dyn(object.metadata)['namespace'] == dyn(oldObject.metadata)['namespace']
+      && has(object.metadata.generateName) == has(oldObject.metadata.generateName) && (!has(object.metadata.generateName)
+      || object.metadata.generateName == oldObject.metadata.generateName) && has(object.metadata.selfLink) == has(oldObject.metadata.selfLink)
+      && (!has(object.metadata.selfLink) || object.metadata.selfLink == oldObject.metadata.selfLink) && has(object.metadata.creationTimestamp)
+      == has(oldObject.metadata.creationTimestamp) && (!has(object.metadata.creationTimestamp) || object.metadata.creationTimestamp
+      == oldObject.metadata.creationTimestamp) && has(object.metadata.deletionTimestamp) == has(oldObject.metadata.deletionTimestamp)
+      && (!has(object.metadata.deletionTimestamp) || object.metadata.deletionTimestamp == oldObject.metadata.deletionTimestamp)
+      && has(object.metadata.deletionGracePeriodSeconds) == has(oldObject.metadata.deletionGracePeriodSeconds) &&
+      (!has(object.metadata.deletionGracePeriodSeconds) || object.metadata.deletionGracePeriodSeconds == oldObject.metadata.deletionGracePeriodSeconds)
+      && has(object.metadata.labels) == has(oldObject.metadata.labels) && (!has(object.metadata.labels) || object.metadata.labels
+      == oldObject.metadata.labels) && has(object.metadata.annotations) == has(oldObject.metadata.annotations) &&
+      (!has(object.metadata.annotations) || object.metadata.annotations == oldObject.metadata.annotations) && has(object.metadata.ownerReferences)
+      == has(oldObject.metadata.ownerReferences) && (!has(object.metadata.ownerReferences) || object.metadata.ownerReferences
+      == oldObject.metadata.ownerReferences) && has(object.metadata.finalizers) == has(oldObject.metadata.finalizers)
+      && (!has(object.metadata.finalizers) || object.metadata.finalizers == oldObject.metadata.finalizers)
+    message: 'PR10_METADATA_CHANGE: Deployment metadata changes are not allowed'
+    reason: Forbidden
+  - expression: object.spec.selector == oldObject.spec.selector && object.spec.strategy == oldObject.spec.strategy
+      && has(object.spec.minReadySeconds) == has(oldObject.spec.minReadySeconds) && (!has(object.spec.minReadySeconds)
+      || object.spec.minReadySeconds == oldObject.spec.minReadySeconds) && has(object.spec.revisionHistoryLimit)
+      == has(oldObject.spec.revisionHistoryLimit) && (!has(object.spec.revisionHistoryLimit) || object.spec.revisionHistoryLimit
+      == oldObject.spec.revisionHistoryLimit) && has(object.spec.paused) == has(oldObject.spec.paused) && (!has(object.spec.paused)
+      || object.spec.paused == oldObject.spec.paused) && has(object.spec.progressDeadlineSeconds) == has(oldObject.spec.progressDeadlineSeconds)
+      && (!has(object.spec.progressDeadlineSeconds) || object.spec.progressDeadlineSeconds == oldObject.spec.progressDeadlineSeconds)
+      && has(object.status) == has(oldObject.status) && (!has(object.status) || object.status == oldObject.status)
+    message: 'PR10_DEPLOYMENT_FIELDS: only replicas or the restart annotation may change'
+    reason: Forbidden
+  - expression: variables.newContainers.map(c, c.name) == variables.oldContainers.map(c, c.name) && (variables.newPod.all(k,
+      k == 'containers' || (k in variables.oldPod && variables.newPod[k] == variables.oldPod[k])) && variables.oldPod.all(k,
+      k == 'containers' || (k in variables.newPod && variables.oldPod[k] == variables.newPod[k])) && size(variables.newContainers)
+      == size(variables.oldContainers) && variables.newContainers.all(c, variables.oldContainers.exists(o, c.name
+      == o.name && c.all(k, k in ['image', 'resources'] || (k in o && c[k] == o[k])) && o.all(k, k in ['image',
+      'resources'] || (k in c && c[k] == o[k]))))) && has(object.spec.template.metadata.name) == has(oldObject.spec.template.metadata.name)
+      && (!has(object.spec.template.metadata.name) || object.spec.template.metadata.name == oldObject.spec.template.metadata.name)
+      && has(object.spec.template.metadata.generateName) == has(oldObject.spec.template.metadata.generateName) &&
+      (!has(object.spec.template.metadata.generateName) || object.spec.template.metadata.generateName == oldObject.spec.template.metadata.generateName)
+      && ('namespace' in dyn(object.spec.template.metadata)) == ('namespace' in dyn(oldObject.spec.template.metadata))
+      && (!('namespace' in dyn(object.spec.template.metadata)) || dyn(object.spec.template.metadata)['namespace']
+      == dyn(oldObject.spec.template.metadata)['namespace']) && has(object.spec.template.metadata.selfLink) == has(oldObject.spec.template.metadata.selfLink)
+      && (!has(object.spec.template.metadata.selfLink) || object.spec.template.metadata.selfLink == oldObject.spec.template.metadata.selfLink)
+      && has(object.spec.template.metadata.uid) == has(oldObject.spec.template.metadata.uid) && (!has(object.spec.template.metadata.uid)
+      || object.spec.template.metadata.uid == oldObject.spec.template.metadata.uid) && has(object.spec.template.metadata.resourceVersion)
+      == has(oldObject.spec.template.metadata.resourceVersion) && (!has(object.spec.template.metadata.resourceVersion)
+      || object.spec.template.metadata.resourceVersion == oldObject.spec.template.metadata.resourceVersion) && has(object.spec.template.metadata.generation)
+      == has(oldObject.spec.template.metadata.generation) && (!has(object.spec.template.metadata.generation) ||
+      object.spec.template.metadata.generation == oldObject.spec.template.metadata.generation) && has(object.spec.template.metadata.creationTimestamp)
+      == has(oldObject.spec.template.metadata.creationTimestamp) && (!has(object.spec.template.metadata.creationTimestamp)
+      || object.spec.template.metadata.creationTimestamp == oldObject.spec.template.metadata.creationTimestamp)
+      && has(object.spec.template.metadata.deletionTimestamp) == has(oldObject.spec.template.metadata.deletionTimestamp)
+      && (!has(object.spec.template.metadata.deletionTimestamp) || object.spec.template.metadata.deletionTimestamp
+      == oldObject.spec.template.metadata.deletionTimestamp) && has(object.spec.template.metadata.deletionGracePeriodSeconds)
+      == has(oldObject.spec.template.metadata.deletionGracePeriodSeconds) && (!has(object.spec.template.metadata.deletionGracePeriodSeconds)
+      || object.spec.template.metadata.deletionGracePeriodSeconds == oldObject.spec.template.metadata.deletionGracePeriodSeconds)
+      && has(object.spec.template.metadata.labels) == has(oldObject.spec.template.metadata.labels) && (!has(object.spec.template.metadata.labels)
+      || object.spec.template.metadata.labels == oldObject.spec.template.metadata.labels) && has(object.spec.template.metadata.ownerReferences)
+      == has(oldObject.spec.template.metadata.ownerReferences) && (!has(object.spec.template.metadata.ownerReferences)
+      || object.spec.template.metadata.ownerReferences == oldObject.spec.template.metadata.ownerReferences) && has(object.spec.template.metadata.finalizers)
+      == has(oldObject.spec.template.metadata.finalizers) && (!has(object.spec.template.metadata.finalizers) ||
+      object.spec.template.metadata.finalizers == oldObject.spec.template.metadata.finalizers) && has(object.spec.template.metadata.managedFields)
+      == has(oldObject.spec.template.metadata.managedFields) && (!has(object.spec.template.metadata.managedFields)
+      || object.spec.template.metadata.managedFields == oldObject.spec.template.metadata.managedFields)
+    message: 'PR12_POD_TEMPLATE: preserve all Pod and container fields except reviewed CPU/memory or image fields'
+    reason: Forbidden
+  - expression: "((\n  oldObject.spec.replicas >= 1 &&\n  object.spec.replicas > oldObject.spec.replicas &&\n  object.spec.replicas\
+      \ <= oldObject.spec.replicas + 5 &&\n  object.spec.replicas <= 50 &&\n  object.spec.template == oldObject.spec.template\n\
+      ) || (\n  object.spec.replicas >= 1 &&\n  object.spec.replicas < oldObject.spec.replicas &&\n  oldObject.spec.replicas\
+      \ - object.spec.replicas <= 5 &&\n  oldObject.spec.replicas <= 50 &&\n  object.spec.template == oldObject.spec.template\n\
+      ) || (\n  object.spec.replicas == oldObject.spec.replicas &&\n  object.spec.replicas >= 2 &&\n  variables.samePod\
+      \ && variables.restartKey in variables.newAnnotations &&\n  (!(variables.restartKey in variables.oldAnnotations)\
+      \ ||\n    variables.newAnnotations[variables.restartKey] != variables.oldAnnotations[variables.restartKey])\
+      \ &&\n  size(variables.newAnnotations[variables.restartKey]) <= 64 &&\n  timestamp(variables.newAnnotations[variables.restartKey])\
+      \ > timestamp('1970-01-01T00:00:00Z') &&\n  variables.newAnnotations.all(k,\n    k == variables.restartKey\
+      \ ||\n    (k in variables.oldAnnotations && variables.newAnnotations[k] == variables.oldAnnotations[k])) &&\n\
+      \  variables.oldAnnotations.all(k,\n    k == variables.restartKey ||\n    (k in variables.newAnnotations &&\
+      \ variables.oldAnnotations[k] == variables.newAnnotations[k]))\n)) || (object.spec.replicas == oldObject.spec.replicas\
+      \ && object.spec.replicas >= 2 && variables.newAnnotations == variables.oldAnnotations && variables.sameImages\
+      \ && !variables.sameResources && size(variables.changedResources) == 1 && variables.resourceKeysSafe && variables.resourceBounds)\
+      \ || (object.spec.replicas == oldObject.spec.replicas && object.spec.replicas >= 2 && variables.newAnnotations\
+      \ == variables.oldAnnotations && variables.sameResources && !variables.sameImages && variables.newContainers.all(c,\
+      \ c.image.matches('^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,220}@sha256:[0-9a-f]{64}$')))"
+    message: 'PR12_ACTION_REQUIRED: one bounded scale/restart/resource change or verified-digest image rollback'
+    reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: pr10-executor-deployment-fields
+spec:
+  policyName: pr10-executor-deployment-fields
+  validationActions:
+  - Deny

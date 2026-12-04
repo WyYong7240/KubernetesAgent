@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "policy_version": "pr8-default-v1",
+  "cluster_ids": ["cluster-192-168-3-221"],
+  "namespaces": ["k8sagentsystem"],
+  "scale_up": {"enabled": true, "max_replicas": 50, "max_increment": 5},
+  "restart": {"enabled": true, "max_replicas": 50, "max_increment": 5},
+  "execution_enabled": false
+}

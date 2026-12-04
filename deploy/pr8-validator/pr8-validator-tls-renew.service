@@ -1,0 +1,17 @@
+# Optional operator-host renewal. This unit is NOT installed in the validator Pod.
+[Unit]
+Description=Renew PR8 validator server TLS certificate and publish its Secret
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+Environment=KUBECONFIG=/root/.kube/config
+ExecStart=/usr/bin/python3 /root/WuYong/k8sAgentSystem/deploy/pr8-validator/pki.py renew-server --directory /root/pr8-validator-pki --context kubernetes-admin@kubernetes --publish
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/root/pr8-validator-pki

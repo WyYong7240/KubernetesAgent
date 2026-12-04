@@ -1,0 +1,85 @@
+# Disposable PR10 fixture. The namespace must already exist.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pr10-test-web
+  namespace: k8sagentsystem
+  labels:
+    app: pr10-test-web
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: pr10-test-web
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: pr10-test-web
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: web
+          image: docker.io/nginxinc/nginx-unprivileged:1.28-alpine
+          ports:
+            - name: http
+              containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+              ephemeral-storage: 128Mi
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pr10-test-web
+  namespace: k8sagentsystem
+spec:
+  type: ClusterIP
+  selector:
+    app: pr10-test-web
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: pr10-test-web
+  namespace: k8sagentsystem
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: pr10-test-web

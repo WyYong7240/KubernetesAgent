@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "services": [{
+    "cluster": "REPLACE_WITH_ISOLATED_CLUSTER_ID",
+    "namespace": "k8sagentsystem",
+    "target": "pr10-test-web",
+    "prometheus_url": "https://REPLACE_WITH_TRUSTED_METRICS_ORIGIN",
+    "metric_window_seconds": 60,
+    "window_seconds": 300,
+    "timeout_seconds": 600,
+    "interval_seconds": 30,
+    "min_requests": 20,
+    "conditions": [{"metric": "error_rate", "operator": "<=", "threshold": 0.01, "window_seconds": 60}],
+    "queries": {
+      "error_rate": "sum(rate(http_requests_total{namespace=\"k8sagentsystem\",app=\"pr10-test-web\",status=~\"5..\"}[60s])) / sum(rate(http_requests_total{namespace=\"k8sagentsystem\",app=\"pr10-test-web\"}[60s]))",
+      "requests": "sum(increase(http_requests_total{namespace=\"k8sagentsystem\",app=\"pr10-test-web\"}[60s]))",
+      "alert_firing": "max(k8sagent_original_alert_firing{namespace=\"k8sagentsystem\",app=\"pr10-test-web\"})",
+      "source_age_seconds": "max(k8sagent_health_source_age_seconds{namespace=\"k8sagentsystem\",app=\"pr10-test-web\"})"
+    }
+  }]
+}

@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "services": [
+    {
+      "cluster": "cluster-192-168-3-221",
+      "namespace": "k8sagentsystem",
+      "target": "pr10-test-web",
+      "prometheus_url": "https://192.168.3.221:9446",
+      "prometheus_ca_file": "/etc/pr11/metrics-ca.crt",
+      "metric_window_seconds": 60,
+      "window_seconds": 300,
+      "timeout_seconds": 600,
+      "interval_seconds": 30,
+      "min_requests": 20,
+      "conditions": [
+        {
+          "metric": "error_rate",
+          "operator": "<=",
+          "threshold": 0.01,
+          "window_seconds": 60
+        },
+        {
+          "metric": "latency_p95_seconds",
+          "operator": "<=",
+          "threshold": 0.25,
+          "window_seconds": 60
+        }
+      ],
+      "queries": {
+        "error_rate": "sum(rate(pr11_probe_requests_total{namespace=\"k8sagentsystem\",service=\"pr11-health-probe\",result=\"error\"}[60s]))/sum(rate(pr11_probe_requests_total{namespace=\"k8sagentsystem\",service=\"pr11-health-probe\"}[60s]))",
+        "latency_p95_seconds": "histogram_quantile(0.95,sum by(le)(rate(pr11_probe_duration_seconds_bucket{namespace=\"k8sagentsystem\",service=\"pr11-health-probe\"}[60s])))",
+        "requests": "sum(increase(pr11_probe_requests_total{namespace=\"k8sagentsystem\",service=\"pr11-health-probe\"}[60s]))",
+        "alert_firing": "k8sagent_original_alert_firing{namespace=\"k8sagentsystem\",app=\"pr10-test-web\"}",
+        "source_age_seconds": "k8sagent_health_source_age_seconds{namespace=\"k8sagentsystem\",app=\"pr10-test-web\"}"
+      }
+    }
+  ]
+}

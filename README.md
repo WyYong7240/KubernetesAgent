@@ -1,75 +1,52 @@
-# Kubernetes 运维智能体 (K8s-Ops-Agent)
+# KubernetesAgent
 
-这是一个基于 **LangGraph** 和 **MCP (Model Context Protocol)** 构建的高级 Kubernetes 运维智能体。它能够通过自然语言与用户交互，自动执行集群诊断、日志查询、资源管理等任务，并结合 RAG 知识库提供专业的排错建议。
+**版本说明：本分支是独立部署的本地实现版本，非 DeepSeek Harness（DSH）插件版本。** 工单、流程控制和修复建议由本项目的服务提供。DSH 集成仍处于方案讨论阶段。
 
-## 🚀 核心功能
+KubernetesAgent 将 DAGGER 上报的根因事件转成可追踪的 Kubernetes 运维工单。系统采集只读证据，由独立 Agent 生成诊断和修复建议。候选操作经过策略校验、沙箱与集群 dry-run、人工审批后，才可由专用执行服务提交。执行后持续检查集群和业务健康，并按策略处理补偿或人工升级。
 
-- **多智能体协作 (Multi-Agent)**：采用“主管 (Supervisor) + 专家 (Experts)”架构。
-    - **Supervisor**：负责任务分发与流程控制。
-    - **OPS (运维专家)**：直接对接 K8s 集群，执行 Pod 查询、日志获取、资源描述等操作。
-    - **RESEARCH (研究员)**：查阅 K8s 官方文档及内部 SOP，提供理论支持和排错指南。
-    - **CHAT (接待员)**：负责日常问候与通用问答。
-- **MCP 协议集成**：通过 MCP 协议连接多个工具服务器，实现大脑（LLM）与手脚（Tools）的解耦。
-    - 支持本地 stdio 模式 (`local_mcp_server.py`)。
-    - 支持外部网络 SSE 模式 (`kubernetes-mcp-server`)。
-- **持久化记忆**：使用 `MemorySaver` 实现基于 `thread_id` 的多轮对话记忆，能够联系上下文进行推理。
-- **数据清洗与兼容**：针对 DeepSeek 等模型进行了 ToolMessage 的数据清洗，确保复杂工具输出的兼容性。
-- **REST API 服务**：基于 FastAPI 构建，方便前端（如 Vue）集成。
+## 当前实现
 
-## 🛠️ 技术栈
+- **工单工作台**支持事件去重、上下文采集、诊断会话、重新分析、计划版本和审计记录。
+- **受控执行**使用版本化操作策略、审批绑定与独立的 mTLS 执行服务。集群执行需要配置目标范围、身份与准入策略。
+- **健康验证与恢复（PR11）**支持执行后观察、结果对账和有界补偿。验证范围见 [PR11 验收记录](docs/pr11-acceptance-closeout-20261105.md)。
+- **服务分批与资源操作（PR12）**实现按服务分批、容器资源建议及受控调整，以及基于已验证 Deployment Revision 的镜像回退。按现有验收记录，本地回归、隔离 PostgreSQL 和准入表达式检查已通过，真实集群部署与完整故障链路验收待办。见 [PR12 实现与验收准备](docs/pr12-implementation.md)。
 
-- **后端框架**：FastAPI
-- **Agent 编排**：LangGraph (StateGraph)
-- **大语言模型**：DeepSeek (通过 LangChain 调用)
-- **通信协议**：MCP (Model Context Protocol)
-- **工具链**：kubernetes-mcp-server, langchain-mcp-adapters
+## 本地启动
 
-## 🏗️ 架构设计
+需要 Python 3.12+、PostgreSQL，以及运行前端所需的 Node.js 和 npm。使用 Docker Compose 可以启动本地 PostgreSQL。
 
-智能体内部采用有向无环图 (DAG) 进行状态流转：
+在仓库根目录安装依赖并启动数据库。首次配置时，将 .env.example 复制为 .env。按 [部署与认证说明](docs/pr7-acceptance.md) 配置数据库迁移账号、运行账号、检查点表和本机登录，再启动控制面。
 
-1. **START** -> **Supervisor** (决策下一步路由)
-2. **Supervisor** -> **OPS** / **RESEARCH** / **CHAT**
-3. **OPS** <-> **ops_tools** (调用 K8s MCP 工具)
-4. **RESEARCH** <-> **rag_tools** (调用 RAG 文档工具)
-5. 专家处理完毕后返回 **Supervisor**，决定是否 **FINISH**。
-
-## 📦 部署与运行
-
-### 1. 环境准备
-
-确保已安装 Python 3.10+，并安装相关依赖：
-
-```bash
-pip install fastapi uvicorn langchain-openai langgraph mcp langchain-mcp-adapters python-dotenv
+```powershell
+python -m pip install -e ".[dev]"
+docker compose up -d postgres
+# 配置 MIGRATION_DATABASE_URL 后运行
+python -m alembic upgrade head
+# 完成运行账号授权和登录初始化后运行
+python -m uvicorn app.main:app --host 127.0.0.1 --port 38889
 ```
 
-### 2. 配置文件
+处理真实分析工单时，配置 .env.example 中的 CONTEXT_* 和 Agent 服务相关变量，再从仓库根目录分别启动以下进程。
 
-```bash
-# 复制模板文件并填入你的真实 API Key
-cp .env.example .env
+| 进程 | 命令 |
+| --- | --- |
+| 独立 Agent API | `python -m app.agent_service` |
+| Agent 分析 Runner | `python -m app.agent_service.runner` |
+| 工单采集 Worker | `python -m app.worker` |
+| 分析调度进程 | `python -m app.agent_gateway.dispatch` |
+
+在另一个终端启动工作台，访问 Vite 输出的本地地址。
+
+```powershell
+Set-Location k8sAgentUI
+npm ci
+npm run dev
 ```
 
-然后编辑 `.env`，将 `sk-xxx` 替换为你的真实 API Key。
+测试入口为 `python -m pytest -q`。PostgreSQL 集成测试需要通过 TEST_DATABASE_URL 显式提供测试数据库。
 
-### 3. 启动服务
+## 文档
 
-```bash
-python k8sAgent.py
-```
-
-服务将启动在 `http://0.0.0.0:38888`。你可以通过 POST 请求访问 `/api/chat` 接口：
-
-```json
-{
-  "message": "查看 kube-system 命名空间下的 Pod 状态",
-  "thread_id": "user-001"
-}
-```
-
-## 📝 运维原则
-
-1. **严谨求证**：不凭空猜测，所有结论均基于工具获取的客观数据。
-2. **格式化输出**：所有集群资源数据均以整洁的 Markdown 表格呈现。
-3. **安全确认**：高危操作（如删除、重启）前会明确列出影响范围并要求用户确认。
+- [项目介绍](docs/微服务异常监控与受控自愈智能体项目介绍.md) · [总体设计](docs/self-healing-agent-design.md)
+- [工单 API](docs/work-order-api.md) · [工单交互](docs/work-order-interaction-design.md)
+- [校验控制面](docs/pr8-control-plane.md) · [审批设计](docs/pr9-approval-design.md) · [受控执行配置](docs/pr10-execution.md)

@@ -1,0 +1,10 @@
+# Stage 1: identity only. No token Secret, Role or RoleBinding is created here.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: pr8-dry-run-validator
+  namespace: k8sagentsystem
+  labels:
+    app.kubernetes.io/name: pr8-dry-run-validator
+    app.kubernetes.io/part-of: k8s-agent-system
+automountServiceAccountToken: false
