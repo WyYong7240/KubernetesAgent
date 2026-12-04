@@ -36,4 +36,4 @@ asyncio_mode = "auto"
 markers = ["postgres: integration tests against a real PostgreSQL database"]
 
 [tool.setuptools.packages.find]
-include = ["app*"]
+include = ["app*", "server", "server.*"]
